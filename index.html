@@ -1252,7 +1252,12 @@ const DEFAULT_SETTINGS = {
   enableEarlyDragon: true, // 启用4-5连早期龙检测
   maxSignalAge: 3,         // 信号过期N手后强制降为低信心
   decayWarningThreshold: 0.7, // 衰减超过此值显示警告
-  strategyMaxPct: {}      // 策略级注码上限覆盖（空对象使用默认值）
+  strategyMaxPct: {},     // 策略级注码上限覆盖（空对象使用默认值）
+  // 超时锁配置（仅实战模式生效，采集/录单不限制）
+  overtimeLockEnabled: true,       // 启用超时锁
+  overtimeCooldownMinutes: 15,     // 超时后冷却分钟数
+  overtimeStakeDiscount: 0.7,      // 冷却后继续下注的注码折扣比例
+  overtimeDeclarationRequired: true // 需要勾选声明才能继续
 };
 
 /**
@@ -1275,6 +1280,10 @@ const DEFAULT_SETTINGS = {
  * @property {number} rebateRate - 返水比例
  * @property {'fixed'|'kelly'} betSizingMode - 注码模式
  * @property {number} kellyFraction - 分数凯利比例
+ * @property {boolean} overtimeLockEnabled - 启用超时锁（仅实战）
+ * @property {number} overtimeCooldownMinutes - 超时冷却分钟
+ * @property {number} overtimeStakeDiscount - 注码折扣比例
+ * @property {boolean} overtimeDeclarationRequired - 需要勾选声明
  */
 
 /**
@@ -1577,6 +1586,10 @@ function initState() {
       state.observationMode = state.observationMode || false;
       state.observedShoes = state.observedShoes || [];
       state.observedShoeCounter = state.observedShoeCounter || 1;
+      // 超时锁状态兼容
+      state.overtimeLockCount = state.overtimeLockCount || 0;
+      state.overtimeStakeDiscountActive = state.overtimeStakeDiscountActive || false;
+      state.overtimeDeclarationAccepted = state.overtimeDeclarationAccepted || false;
       // 策略注册统一化：迁移旧断裂名称 → 规范中文名
       (function() {
         var nameMig = { '等龙确认': '等龙打法', '抛物线宏观打法': '抛物线宏观', '入侵追龙式打法': '入侵追龙式' };
@@ -1647,7 +1660,11 @@ function initState() {
       observedShoes: [],
       observedShoeCounter: 1,
       _obsAutoBackup: true,
-      _renderScheduled: false
+      _renderScheduled: false,
+      // 超时锁相关状态
+      overtimeLockCount: 0,             // 本会话累计超时次数
+      overtimeStakeDiscountActive: false, // 是否启用注码打折
+      overtimeDeclarationAccepted: false  // 声明是否已勾选
     };
   }
   // 每日统计日期检查
@@ -1823,6 +1840,11 @@ function toggleObsMode() {
   }
   markDirty('settings');
   markDirty('alerts');
+  // 若设置面板当前打开，刷新面板并切到数据 Tab，显示观察模式激活状态
+  var _obsModalEl = document.getElementById('modalOverlay');
+  if (_obsModalEl && _obsModalEl.classList.contains('show')) {
+    openSettings('data');
+  }
 }
 
 // 回放路单生成策略分析（compileShoeAnalysis 同格式，零副作用）
@@ -1931,7 +1953,8 @@ function endObservedShoe() {
   state.sessionStart = Date.now();
   state.alertsCleared = true;
   if (state._obsAutoBackup !== false) {
-    setTimeout(function() { exportObservedData(); }, 100);
+    // 自动备份：优先写入已授权目录（如项目 data 文件夹），未授权则回退自动下载
+    setTimeout(function() { _writeObsBackupToDir(); }, 100);
   }
   markSaveNeeded();
   // 修复：同步立即写入，防止刷新时保存丢失
@@ -2028,6 +2051,93 @@ function compileAllObservedStats() {
   return { strategies: result, totalShoes: shoes.length + (state.observationMode ? 1 : 0), totalRounds: savedRounds + currentRounds };
 }
 
+// 观察策略成熟度判定：以押庄盈亏线51.28%（保守口径，按全押庄含佣金）为基准，
+// 做 37 策略多重比较校正（α=0.05/37 → z≈3.2），输出"还需多少非和手才能定论"
+function getObsStrategyVerdict(e) {
+  var n = e.nonTieRounds || 0;
+  if (n < 100) return { label: '样本不足', color: '#888', title: '非和样本仅' + n + '手(<100)，无法判断，继续采集' };
+  var p = e.wins / n;
+  var brk = 0.5128;
+  var zCrit = 3.2; // 37策略多重比较校正后的95%临界值
+  var se = Math.sqrt(p * (1 - p) / n);
+  var zscore = (p - brk) / se;
+  if (zscore < -zCrit) return { label: '已定论·无效', color: '#e94560', title: '经多重比较校正，确认真实胜率显著低于盈亏线51.28%，可停用' };
+  if (zscore > zCrit) return { label: '已定论·有效', color: '#4ecca3', title: '经多重比较校正，确认真实胜率显著高于盈亏线51.28%' };
+  var d = Math.abs(p - brk);
+  var need = Math.ceil(zCrit * zCrit * p * (1 - p) / (d * d));
+  if (need > 10000) return { label: '≈随机', color: '#888', title: '偏离盈亏线仅±' + (d * 100).toFixed(1) + '%，需' + need + '手才能定论，实际等同随机，建议放弃' };
+  var more = Math.max(0, need - n);
+  return { label: '观察·+' + more, color: p > brk ? '#4ecca3' : '#ffd93d', title: (p > brk ? '暂高于' : '暂低于') + '盈亏线51.28%，还需约' + more + '手非和样本才能定论(多重校正95%)' };
+}
+
+// 观察策略触发频率与采样可行性（每靴平均触发次数 + 到500手非和样本的预估时间）
+function getObsStrategyFrequency(e, totalShoes) {
+  var n = e.nonTieRounds || 0;
+  var perShoe = totalShoes > 0 ? n / totalShoes : 0;
+  var rate = perShoe / 64; // 触发率≈每靴平均触发 / 64手
+  var tier = rate >= 0.05
+    ? { c: '#4ecca3', l: '高频' }
+    : (rate >= 0.02 ? { c: '#ffd93d', l: '中频' }
+      : (rate >= 0.01 ? { c: '#ff9f43', l: '低频' } : { c: '#e94560', l: '极低频' }));
+  var remain = Math.max(0, 500 - n);
+  var shoesNeed = perShoe > 0 ? Math.ceil(remain / perShoe) : 99999;
+  var days = Math.ceil(shoesNeed / 50); // 按50靴/天估算
+  return { perShoe: perShoe, rate: rate, tier: tier, remain: remain, shoesNeed: shoesNeed, days: days };
+}
+
+// 基准对照：在全部观察路单（非和口径）上计算三个"傻瓜基准"的命中率，
+// 用于判断候选策略是否真的跑赢"不做任何判断"的基线
+function computeObsBaselines() {
+  var shoes = state.observedShoes || [];
+  var road = [];
+  for (var i = 0; i < shoes.length; i++) {
+    var sr = shoes[i].road || shoes[i].roadSummary || [];
+    road = road.concat(sr);
+  }
+  if (state.observationMode && state.road && state.road.length > 0) {
+    road = road.concat(state.road);
+  }
+  var b = 0, p = 0, same = 0, opp = 0, prev = null;
+  for (var j = 0; j < road.length; j++) {
+    var r = road[j];
+    if (r === 'B') b++; else if (r === 'P') p++; else continue; // 和局不计入非和口径
+    if (prev !== null) { if (r === prev) same++; else opp++; }
+    prev = r;
+  }
+  var nr = b + p;
+  var mk = function(name, wins, losses) {
+    var tot = wins + losses;
+    return { name: name, total: tot, wins: wins, losses: losses, winRate: tot > 0 ? wins / tot * 100 : 0 };
+  };
+  return {
+    nr: nr,
+    follow: mk('跟上一手', same, opp),
+    banker: mk('恒押庄', b, p),
+    player: mk('恒押闲', p, b)
+  };
+}
+
+// 清空观察数据：观察靴 + 策略统计（近期结果/失败/连胜）
+// 用于清除"推荐错位bug"修复前采集的污染数据；实战会话历史（completedSessions）不受影响
+function clearObservedData() {
+  var shoeCount = (state.observedShoes || []).length;
+  if (shoeCount === 0 && (!state.strategyRecentResults || Object.keys(state.strategyRecentResults).length === 0)) {
+    alert('当前没有观察数据需要清理。');
+    return;
+  }
+  if (!confirm('确定清空全部观察数据？\n\n将删除:\n- 观察靴 ' + shoeCount + ' 靴\n- 策略近期统计/失败/连胜\n（含修复前错位bug产生的污染数据）\n\n实战会话历史不受影响。\n\n⚠️ 建议先「📤 导出数据」备份！')) return;
+  if (!confirm('再次确认：此操作不可撤销，确定继续？')) return;
+  state.observedShoes = [];
+  state.observedShoeCounter = 1;
+  state.strategyRecentResults = {};
+  state.strategyFailures = {};
+  state.strategyWinStreaks = {};
+  markSaveNeeded();
+  renderAll();
+  openReview(); // 刷新复盘面板
+  alert('✅ 观察数据已清空！\n\n策略统计已重置，靴号从 #1 重新开始。\n可以开始重新采集（建议确认已加载最新代码）。');
+}
+
 function exportObservedData() {
   var shoes = state.observedShoes || [];
   if (shoes.length === 0 && state.road.length === 0) {
@@ -2063,6 +2173,73 @@ function exportObservedData() {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
   alert('\u2705 导出成功！\n靴数: ' + stats.totalShoes + ' | 总手数: ' + stats.totalRounds + ' | 策略数: ' + stats.strategies.length);
+}
+
+// 导入观察数据备份（obs-backup / obs-export 格式，含每靴路单与策略分析）
+// 兼容两种来源: ① obs 备份格式 {summary, shoes[]} ② 完整状态导出 {observedShoes[]}
+// 合并策略: 按靴号合并，同号覆盖、新号追加；靴号计数器顺延到最大号+1
+function importObservedData() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json';
+  input.onchange = function(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function(ev) {
+      try {
+        const data = JSON.parse(ev.target.result);
+        const rawShoes = Array.isArray(data.shoes) ? data.shoes
+          : (Array.isArray(data.observedShoes) ? data.observedShoes : null);
+        if (!rawShoes || rawShoes.length === 0) throw new Error('文件中没有观察靴数据（shoes/observedShoes 为空）');
+
+        // 规范化每靴字段（obs 备份仅含 roadSummary/analysis，补齐观察靴完整结构）
+        const imported = rawShoes.map(function(s) {
+          var road = Array.isArray(s.road) ? s.road
+            : (Array.isArray(s.roadSummary) ? s.roadSummary : []);
+          return {
+            id: s.id != null ? s.id : 0,
+            date: s.date || new Date().toISOString().slice(0, 19),
+            rounds: s.rounds != null ? s.rounds : road.length,
+            road: road.slice(0, 200),
+            threeRoadState: s.threeRoadState || {},
+            strategyStats: s.strategyStats || {},
+            analysis: Array.isArray(s.analysis) ? s.analysis : [],
+            sessionLog: Array.isArray(s.sessionLog) ? s.sessionLog : []
+          };
+        });
+
+        // 汇总信息
+        var totalRounds = imported.reduce(function(a, s) { return a + (s.rounds || 0); }, 0);
+        var ids = imported.map(function(s) { return s.id; });
+        var minId = Math.min.apply(null, ids), maxId = Math.max.apply(null, ids);
+
+        if (!confirm('导入观察数据 ' + imported.length + ' 靴 / ' + totalRounds + ' 手（靴#' + minId + '~#' + maxId + '）？\n\n将按靴号合并：同号覆盖、新号追加。\n确认导入？')) return;
+
+        // 按靴号合并
+        var byId = {};
+        imported.forEach(function(s) { byId[s.id] = s; });
+        var merged = (state.observedShoes || []).filter(function(s) { return !(s.id in byId); })
+          .concat(imported);
+        merged.sort(function(a, b) { return a.id - b.id; });
+        state.observedShoes = merged;
+
+        // 靴号计数器顺延
+        var nextId = 0;
+        merged.forEach(function(s) { if (s.id > nextId) nextId = s.id; });
+        state.observedShoeCounter = nextId + 1;
+
+        markSaveNeeded();
+        saveState();
+        renderAll();
+        alert('✅ 观察数据导入成功！\n靴数: ' + merged.length + ' | 手数: ' + totalRounds + '\n下靴从 #' + state.observedShoeCounter + ' 开始');
+      } catch(err) {
+        alert('❌ 导入失败：' + (err.message || '文件格式不正确'));
+      }
+    };
+    reader.readAsText(file);
+  };
+  input.click();
 }
 
 // --- LocalStorage 持久化 ---
@@ -2203,6 +2380,132 @@ function _clearFileHandle() {
 
 // 最近一次文件保存信息（内存变量，用于设置面板显示保存状态）
 var _lastFileSaveInfo = null;
+
+// --- 观察模式自动备份目录（File System Access API）---
+// 授权一次目录（如项目下 data 文件夹），之后每靴结束静默写入JSON，无需弹窗
+
+function _getObsDirHandle() {
+  return new Promise(function(resolve) {
+    if (!_fsApiSupported()) { resolve(null); return; }
+    try {
+      var req = indexedDB.open('baccarat_fs', 1);
+      req.onupgradeneeded = function() { req.result.createObjectStore('handles'); };
+      req.onsuccess = function() {
+        var db = req.result;
+        var tx = db.transaction('handles', 'readonly');
+        var getReq = tx.objectStore('handles').get('obsDir');
+        getReq.onsuccess = function() { db.close(); resolve(getReq.result || null); };
+        getReq.onerror = function() { db.close(); resolve(null); };
+      };
+      req.onerror = function() { resolve(null); };
+    } catch(e) { resolve(null); }
+  });
+}
+
+function _storeObsDirHandle(handle) {
+  return new Promise(function(resolve) {
+    if (!_fsApiSupported()) { resolve(false); return; }
+    try {
+      var req = indexedDB.open('baccarat_fs', 1);
+      req.onupgradeneeded = function() { req.result.createObjectStore('handles'); };
+      req.onsuccess = function() {
+        var db = req.result;
+        var tx = db.transaction('handles', 'readwrite');
+        tx.objectStore('handles').put(handle, 'obsDir');
+        tx.oncomplete = function() { db.close(); resolve(true); };
+        tx.onerror = function() { db.close(); resolve(false); };
+      };
+      req.onerror = function() { resolve(false); };
+    } catch(e) { resolve(false); }
+  });
+}
+
+function _clearObsDirHandle() {
+  return new Promise(function(resolve) {
+    try {
+      var req = indexedDB.open('baccarat_fs', 1);
+      req.onsuccess = function() {
+        var db = req.result;
+        var tx = db.transaction('handles', 'readwrite');
+        tx.objectStore('handles').delete('obsDir');
+        tx.oncomplete = function() { db.close(); resolve(true); };
+        tx.onerror = function() { db.close(); resolve(false); };
+      };
+      req.onerror = function() { resolve(false); };
+    } catch(e) { resolve(false); }
+  });
+}
+
+// 设置观察备份目录（用户授权一次，如项目下 data 文件夹）
+async function setObsBackupDir() {
+  if (!_fsApiSupported()) {
+    alert('您的浏览器不支持本地目录授权。\n请使用 Chrome 或 Edge 浏览器打开此页面。');
+    return;
+  }
+  try {
+    var dir = await window.showDirectoryPicker();
+    var perm = await dir.queryPermission({ mode: 'readwrite' });
+    if (perm !== 'granted') {
+      perm = await dir.requestPermission({ mode: 'readwrite' });
+    }
+    if (perm !== 'granted') {
+      alert('未授予写入权限，无法自动备份观察数据。');
+      return;
+    }
+    await _storeObsDirHandle(dir);
+    openSettings('data'); // 刷新设置面板，显示备份目录状态
+    alert('✅ 观察备份目录已设置！\n\n目录: ' + dir.name + '\n\n之后每靴结束保存时，将自动备份JSON到该目录（无需弹窗）。');
+  } catch(e) {
+    if (e.name !== 'AbortError') {
+      console.warn('设置观察备份目录失败:', e);
+      alert('设置失败: ' + (e.message || e.name));
+    }
+  }
+}
+
+// 取消观察备份目录（回退为自动下载）
+async function clearObsBackupDir() {
+  if (!confirm('确定取消观察备份目录？\n\n之后将回退为自动下载JSON文件。')) return;
+  await _clearObsDirHandle();
+  openSettings('data'); // 刷新设置面板，显示"未设置"状态
+}
+
+// 观察模式自动备份：优先写入已授权目录；未授权/失败则回退自动下载
+async function _writeObsBackupToDir() {
+  var dir = null;
+  try { dir = await _getObsDirHandle(); } catch(e) { dir = null; }
+  if (!dir) {
+    exportObservedData(); // 回退：自动下载
+    return;
+  }
+  try {
+    // 权限检查
+    var perm = await dir.queryPermission({ mode: 'readwrite' });
+    if (perm !== 'granted') {
+      perm = await dir.requestPermission({ mode: 'readwrite' });
+    }
+    if (perm !== 'granted') { exportObservedData(); return; }
+    var shoes = state.observedShoes || [];
+    if (shoes.length === 0 && state.road.length === 0) return;
+    var stats = compileAllObservedStats();
+    var exportData = {
+      exportTime: new Date().toISOString(),
+      summary: { totalShoes: stats.totalShoes, totalRounds: stats.totalRounds, strategies: stats.strategies },
+      shoes: shoes.map(function(s) {
+        return { id: s.id, date: s.date, rounds: s.rounds, roadSummary: s.road ? s.road.slice(0, 200) : [], analysis: s.analysis };
+      })
+    };
+    var json = JSON.stringify(exportData, null, 2);
+    var fileName = 'obs-backup-' + new Date().toISOString().slice(0, 10) + '-靴' + stats.totalShoes + '.json';
+    var fh = await dir.getFileHandle(fileName, { create: true });
+    var w = await fh.createWritable();
+    await w.write(json);
+    await w.close();
+  } catch(e) {
+    console.warn('观察备份写入目录失败，回退自动下载:', e.message);
+    try { exportObservedData(); } catch(e2) {}
+  }
+}
 
 async function _writeToFile(data) {
   if (!state._fileStorageEnabled) return;
@@ -7805,7 +8108,7 @@ function applyThreeRoadRiskAdjustment(suggestions, threeRoadResult) {
 // ============================================================
 
 function lockSystem(reason, durationMinutes) {
-  // reason: 'time_limit' | 'stop_loss' | 'take_profit' | 'daily_loss' | 'break'
+  // reason: 'time_limit' | 'overtime' | 'stop_loss' | 'take_profit' | 'daily_loss' | 'break'
   state.locked = true;
   state.lockReason = reason;
   if (durationMinutes > 0) {
@@ -7823,18 +8126,105 @@ function lockSystem(reason, durationMinutes) {
 }
 
 function unlockSystem(showPrompt) {
+  // 超时锁：如果需要声明，显示声明弹窗
+  if (state.lockReason === 'overtime' && state.settings.overtimeLockEnabled && state.settings.overtimeDeclarationRequired) {
+    showOvertimeDeclaration();
+    return;
+  }
   if (showPrompt !== false) {
     if (!confirm('确定要解锁继续游戏吗？建议遵守限制规则来控制风险。')) return;
   }
   state.locked = false;
   state.lockReason = null;
   state.lockUntil = null;
+  // 超时解锁：激活注码打折
+  if (state.settings.overtimeLockEnabled && !state.overtimeStakeDiscountActive) {
+    state.overtimeStakeDiscountActive = true;
+    state.overtimeLockCount++;
+    markSaveNeeded();
+  }
   document.querySelectorAll('.btn-b, .btn-p, .btn-t').forEach(function(btn) {
     btn.disabled = false;
     btn.style.opacity = '';
     btn.style.cursor = '';
   });
   markDirty('alerts');
+}
+
+function acceptOvertimeDeclaration() {
+  // 用户勾选超时声明后才能继续下注
+  state.overtimeDeclarationAccepted = true;
+  state.locked = false;
+  state.lockReason = null;
+  state.lockUntil = null;
+  state.coolDownUntil = null;
+  state.overtimeStakeDiscountActive = true;
+  state.overtimeLockCount++;
+  document.querySelectorAll('.btn-b, .btn-p, .btn-t').forEach(function(btn) {
+    btn.disabled = false;
+    btn.style.opacity = '';
+    btn.style.cursor = '';
+  });
+  markDirty('alerts');
+  renderAll();
+  markSaveNeeded();
+}
+
+function declineOvertimeContinue() {
+  // 拒绝超时声明：保持锁定，等待下一靴
+  state.overtimeDeclarationAccepted = false;
+  state.locked = false;
+  state.lockReason = null;
+  state.lockUntil = null;
+  state.coolDownUntil = null;
+  state.overtimeStakeDiscountActive = false;
+  document.querySelectorAll('.btn-b, .btn-p, .btn-t').forEach(function(btn) {
+    btn.disabled = false;
+    btn.style.opacity = '';
+    btn.style.cursor = '';
+  });
+  markDirty('alerts');
+  renderAll();
+  markSaveNeeded();
+}
+
+function showOvertimeDeclaration() {
+  // 超时冷却到期，显示声明弹窗
+  const modal = document.getElementById('modalOverlay');
+  document.getElementById('modalTitle').textContent = '⏱ 超时冷却结束';
+  const discountPct = Math.round((1 - state.settings.overtimeStakeDiscount) * 100);
+  var html = '<div style="text-align:center;padding:20px 0;">';
+  html += '<div style="font-size:48px;margin-bottom:12px;">⏱</div>';
+  html += '<div style="font-size:16px;font-weight:bold;color:#ffd93d;margin-bottom:8px;">冷却时间已到</div>';
+  html += '<div style="font-size:13px;color:#aaa;margin-bottom:16px;line-height:1.6;">';
+  html += '本次超时是本靴第 <b style="color:#e94560;">' + (state.overtimeLockCount + 1) + '</b> 次超时<br>';
+  html += '复盘数据显示：<b style="color:#e94560;">超时后继续下注的胜率显著下降</b><br>';
+  html += '<span style="color:#ffd93d;">注码将自动打折至 ' + (state.settings.overtimeStakeDiscount * 100) + '%（减少' + discountPct + '%注码）</span>';
+  html += '</div>';
+  html += '<div style="margin-bottom:12px;">';
+  html += '<label style="font-size:12px;color:#aaa;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">';
+  html += '<input type="checkbox" id="chkOvertimeDecl" style="width:16px;height:16px;cursor:pointer;">';
+  html += '我已知晓超时对盈利的负面影响，同意以打折注码继续下注';
+  html += '</label>';
+  html += '</div>';
+  html += '<div style="display:flex;gap:8px;justify-content:center;">';
+  html += '<button class="btn" style="background:#e94560;color:#fff;padding:8px 20px;" onclick="declineOvertimeContinue();document.getElementById(\'modalOverlay\').classList.remove(\'show\');">❌ 放弃本局</button>';
+  html += '<button class="btn" id="btnAcceptOvertime" style="background:#2d2d44;color:#888;padding:8px 20px;" disabled onclick="acceptOvertimeDeclaration();document.getElementById(\'modalOverlay\').classList.remove(\'show\');">✅ 继续下注（注码' + (state.settings.overtimeStakeDiscount * 100) + '%）</button>';
+  html += '</div></div>';
+  document.getElementById('modalBody').innerHTML = html;
+  modal.classList.add('show');
+  // 监听checkbox变化启用按钮
+  setTimeout(function() {
+    var chk = document.getElementById('chkOvertimeDecl');
+    var btn = document.getElementById('btnAcceptOvertime');
+    if (chk && btn) {
+      chk.onchange = function() {
+        btn.disabled = !this.checked;
+        btn.style.background = this.checked ? '#4ecca3' : '#2d2d44';
+        btn.style.color = this.checked ? '#000' : '#888';
+      };
+    }
+  }, 100);
 }
 
 function renderLockState() {
@@ -7875,6 +8265,7 @@ function renderAlerts() {
   if (state.locked) {
     const reasons = {
       'time_limit': { icon: '🔒', text: '⏰ 游戏时间已到，系统已锁定休息中' },
+      'overtime': { icon: '⏱', text: '⏰ 单局时间已到，触发超时冷却！超时后继续下注=亏损风险增大' },
       'stop_loss': { icon: '🔒', text: '🛑 已达到止损线，系统已锁定！建议冷静分析后再考虑是否继续' },
       'take_profit': { icon: '🔒', text: '💰 已达到止盈目标，系统已锁定！见好就收' },
       'daily_loss': { icon: '🔒', text: '📉 已达到日亏损上限，系统已锁定！明日再战' },
@@ -7910,14 +8301,14 @@ function renderAlerts() {
   if (state._renderingAlerts) return;
   state._renderingAlerts = true;
 
-  // 3. 时间限制检查（只在未锁定时显示提醒）
+  // 3. 时间限制检查（只在未锁定且实战模式且超时锁启用时显示提醒）
   const timeLimit = state.settings.timeLimit;
-  if (timeLimit > 0 && !state.locked) {
+  if (timeLimit > 0 && !state.locked && state.isLiveMode && state.settings.overtimeLockEnabled) {
     const elapsedMin = elapsed * 60;
     const remainMin = timeLimit - elapsedMin;
     if (remainMin <= 0) {
-      // 时间到 → 锁定
-      lockSystem('time_limit', state.settings.breakDuration || 10);
+      // 时间到 → 触发超时冷却锁
+      lockSystem('overtime', state.settings.overtimeCooldownMinutes || 15);
       state._renderingAlerts = false;
       return;
     } else if (remainMin <= state.settings.warningTime && state.settings.warningTime > 0) {
@@ -7925,9 +8316,9 @@ function renderAlerts() {
     }
   }
 
-  // 4. 休息间隔提醒
+  // 4. 休息间隔提醒（仅实战模式）
   const breakInt = state.settings.breakInterval;
-  if (breakInt > 0 && !state.locked) {
+  if (breakInt > 0 && !state.locked && state.isLiveMode) {
     const elapsedMin = elapsed * 60;
     if (elapsedMin >= breakInt) {
       const breakDur = state.settings.breakDuration || 10;
@@ -7969,8 +8360,8 @@ function renderAlerts() {
     }
   }
 
-  // 6. 长时间游戏提醒
-  if (!state.locked) {
+  // 6. 长时间游戏提醒（仅实战模式）
+  if (!state.locked && state.isLiveMode) {
     if (elapsed >= 2) {
       msgs.push({ icon: '⏰', text: '⏰ 已游戏' + Math.round(elapsed * 10) / 10 + '小时，建议休息，不要恋战' });
     } else if (elapsed >= 1.5) {
@@ -8007,9 +8398,15 @@ function renderHeaderTimer() {
     el.textContent = '';
     return;
   }
-  // 显示时间限制倒计时
+  // 超时注码打折标记
+  if (state.overtimeStakeDiscountActive && state.isLiveMode) {
+    el.textContent = '⏱ 注码' + (state.settings.overtimeStakeDiscount * 100) + '%';
+    el.style.color = '#ffd93d';
+    return;
+  }
+  // 显示时间限制倒计时（仅实战模式且超时锁启用）
   const timeLimit = state.settings.timeLimit;
-  if (timeLimit > 0 && !state.locked) {
+  if (timeLimit > 0 && !state.locked && state.isLiveMode && state.settings.overtimeLockEnabled) {
     const elapsed = (Date.now() - state.sessionStart) / 60000;
     const remain = Math.max(0, timeLimit - elapsed);
     const m = Math.floor(remain);
@@ -8769,25 +9166,30 @@ function quickFollow() {
 
 function addResult(type, _prevAnalysis) {
   try {
-  // 检查锁定状态
-  if (state.locked) {
+  // 检查锁定状态：仅在实战模式下限制，采集/录单/铺牌模式不限制
+  if (state.isLiveMode && state.locked) {
     alert('🔒 系统已锁定，请先解锁或等待冷却时间');
     return;
   }
-  if (state.coolDownUntil && state.coolDownUntil > Date.now()) {
+  if (state.isLiveMode && state.coolDownUntil && state.coolDownUntil > Date.now()) {
     alert('🧊 冷却中，请稍后再操作');
     return;
   }
 
   // ========== 铺牌/观察模式：只记录路单，不计盈亏 ==========
   if (!state.isLiveMode) {
+    // 观察模式：先基于当前路单（未含本手）生成推荐，用于判定本手结果
+    // 与实战模式一致（先分析后判定），修复"推荐与结果错位一拍"导致统计全部失败的问题
+    var obsAnalysis = null;
+    if (state.observationMode) {
+      obsAnalysis = analyze();
+      _cachedAnalysis = obsAnalysis;  // avoid recomputation in _executeRender
+    }
     state.road.push(type);
 
     if (state.observationMode) {
-      // 观察模式：运行策略分析，记录推荐 vs 实际结果
-      var obsAnalysis = analyze();
-      _cachedAnalysis = obsAnalysis;  // avoid recomputation in _executeRender
-      var obsSuggestions = obsAnalysis.suggestions || [];
+      // 观察模式：记录推荐 vs 实际结果
+      var obsSuggestions = obsAnalysis ? (obsAnalysis.suggestions || []) : [];
       var recommendations = [];
       for (var si = 0; si < obsSuggestions.length; si++) {
         var sug = obsSuggestions[si];
@@ -8871,6 +9273,12 @@ function addResult(type, _prevAnalysis) {
     const tier = confToTier(prevAdvice.confidence, prevAdvice.strategy);
     tierInfo = tier;
     recommendedBet = Math.round(state.capital * tier.pct * (prevAnalysis.betSizeMultiplier || 1.0));
+  }
+
+  // 超时注码打折：冷却后继续下注时注码打折
+  var isOvertimeBet = state.overtimeStakeDiscountActive && state.settings.overtimeLockEnabled;
+  if (isOvertimeBet && recommendedBet > 0) {
+    recommendedBet = Math.round(recommendedBet * state.settings.overtimeStakeDiscount);
   }
 
   // 提取当前路况信号（用于复盘条件分析）
@@ -8993,6 +9401,7 @@ function addResult(type, _prevAnalysis) {
     playerPoint: playerPoint,   // 闲点数（可选）
     bankerDrew: bankerDrew,     // 庄是否补牌
     playerDrew: playerDrew,     // 闲是否补牌
+    isOvertime: isOvertimeBet,  // 超时标签：是否为超时后继续的下注
     conditions: {
       hasDoubleDragon: hasDD,
       hasGoldenFinger: hasGF,
@@ -9215,7 +9624,7 @@ function addResult(type, _prevAnalysis) {
 
 function undoResult() {
   if (state.road.length === 0) return;
-  if (state.locked) return;
+  if (state.isLiveMode && state.locked) return;
   // 移除最后一条日志
   const removed = state.road.pop();
   if (state.sessionLog.length > 0) {
@@ -9406,6 +9815,9 @@ function endSession(confirmAction) {
   state.isLiveMode = false;
   state.lockUntil = null;
   state.coolDownUntil = null;
+  state.overtimeLockCount = 0;
+  state.overtimeStakeDiscountActive = false;
+  state.overtimeDeclarationAccepted = false;
   resetChase();
   state.chaseCompleted = {};
 
@@ -9474,7 +9886,9 @@ function openReview() {
     }
   }
 
-  const hasAnyData = totalRoundsAll > 0 || sessions.length > 0;
+  const hasAnyData = totalRoundsAll > 0 || sessions.length > 0
+    || (state.observedShoes || []).length > 0
+    || (state.observationMode && state.road.length > 0);
 
   if (!hasAnyData) {
     html += '<p style="color:#888;text-align:center;padding:20px 0;">暂无会话数据，记录路单后自动生成复盘</p>';
@@ -9487,7 +9901,7 @@ function openReview() {
   const effTotal = totalRoundsAll - totalTiedAll;
   const overallWR = effTotal > 0 ? (totalWonAll / effTotal * 100).toFixed(1) : '0.0';
   html += '<div style="background:rgba(255,255,255,0.04);border-radius:8px;padding:8px 10px;margin-bottom:8px;">';
-  html += '<div style="font-size:13px;font-weight:bold;color:#ffd93d;margin-bottom:4px;">🏆 综合统计 (' + (sessions.length + (hasCurrent ? 1 : 0)) + ' 会话)</div>';
+  html += '<div style="font-size:13px;font-weight:bold;color:#ffd93d;margin-bottom:4px;">🏆 综合统计 (' + (sessions.length + (hasCurrent ? 1 : 0)) + ' 会话)' + ((sessions.length + (hasCurrent ? 1 : 0)) === 0 ? ' · 暂无实战会话，下方「🔬 观察数据」为当前分析依据' : '') + '</div>';
   html += '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;font-size:11px;color:#aaa;">';
   html += '<div>局数: <b style="color:#e0e0e0;">' + totalRoundsAll + '</b></div>';
   html += '<div>胜/负/和: <b style="color:#4ecca3;">' + totalWonAll + '</b>/<b style="color:#e94560;">' + (totalRoundsAll - totalWonAll - totalTiedAll) + '</b>/<b style="color:#888;">' + totalTiedAll + '</b></div>';
@@ -9549,6 +9963,7 @@ function openReview() {
       html += '<span id="rankTabTrend" class="btn btn-sm" style="background:#2d2d44;color:#aaa;font-size:10px;padding:3px 8px;" onclick="switchReviewTab(\'trend\')">📈 趋势&条件</span>';
       html += '<span id="rankTabChase" class="btn btn-sm" style="background:#2d2d44;color:#aaa;font-size:10px;padding:3px 8px;" onclick="switchReviewTab(\'chase\')">🔫 分枪统计</span>';
       html += '<span id="rankTabStats" class="btn btn-sm" style="background:#2d2d44;color:#aaa;font-size:10px;padding:3px 8px;" onclick="switchReviewTab(\'stats\')">📐 统计显著</span>';
+      html += '<span id="rankTabOvertime" class="btn btn-sm" style="background:#2d2d44;color:#aaa;font-size:10px;padding:3px 8px;" onclick="switchReviewTab(\'overtime\')">⏱ 超时分析</span>';
       html += '</div>';
 
       // ===== Tab 1: 胜率排名 =====
@@ -9829,6 +10244,112 @@ function openReview() {
 
       html += '</div>'; // end Tab 6
 
+      // ===== Tab 7: 超时分析 =====
+      html += '<div id="reviewTabOvertime" style="display:none;">';
+      html += '<div style="font-size:12px;font-weight:bold;color:#e94560;margin-bottom:4px;">⏱ 超时=亏钱 数据分析</div>';
+
+      // 聚合所有会话日志中带 isOvertime 标签的记录
+      var normalLogs = [];
+      var overtimeLogs = [];
+      for (var li = 0; li < allLogs.length; li++) {
+        var log = allLogs[li];
+        if (log.isOvertime) {
+          overtimeLogs.push(log);
+        } else if (!log.isPreload) {
+          normalLogs.push(log);
+        }
+      }
+
+      var normalWins = 0, normalLosses = 0, normalProfit = 0;
+      var otWins = 0, otLosses = 0, otProfit = 0;
+
+      for (var ni = 0; ni < normalLogs.length; ni++) {
+        var nl = normalLogs[ni];
+        if (nl.profitImpact > 0) normalWins++;
+        if (nl.profitImpact < 0) normalLosses++;
+        normalProfit += (nl.profitImpact || 0);
+      }
+      for (var oi = 0; oi < overtimeLogs.length; oi++) {
+        var ol = overtimeLogs[oi];
+        if (ol.profitImpact > 0) otWins++;
+        if (ol.profitImpact < 0) otLosses++;
+        otProfit += (ol.profitImpact || 0);
+      }
+
+      var normalTotal = normalWins + normalLosses;
+      var otTotal = otWins + otLosses;
+      var normalWR = normalTotal > 0 ? (normalWins / normalTotal * 100) : 0;
+      var otWR = otTotal > 0 ? (otWins / otTotal * 100) : 0;
+
+      html += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">';
+
+      // 正常时段卡片
+      html += '<div style="background:rgba(78,204,163,0.08);border-radius:8px;padding:10px;">';
+      html += '<div style="font-size:11px;color:#4ecca3;font-weight:bold;margin-bottom:6px;">✅ 正常时段</div>';
+      html += '<div style="font-size:11px;color:#aaa;">';
+      html += '手数: <b style="color:#e0e0e0;">' + normalTotal + '</b><br>';
+      html += '胜/负: <b style="color:#4ecca3;">' + normalWins + '</b> / <b style="color:#e94560;">' + normalLosses + '</b><br>';
+      html += '胜率: <b style="color:' + (normalWR >= 50 ? '#4ecca3' : '#e94560') + ';">' + normalWR.toFixed(1) + '%</b><br>';
+      html += '盈亏: <b style="color:' + (normalProfit >= 0 ? '#4ecca3' : '#e94560') + ';">' + (normalProfit >= 0 ? '+' : '') + normalProfit.toLocaleString() + '</b>';
+      html += '</div></div>';
+
+      // 超时时段卡片
+      html += '<div style="background:rgba(233,69,96,0.08);border-radius:8px;padding:10px;">';
+      html += '<div style="font-size:11px;color:#e94560;font-weight:bold;margin-bottom:6px;">⏱ 超时后继续</div>';
+      html += '<div style="font-size:11px;color:#aaa;">';
+      html += '手数: <b style="color:#e0e0e0;">' + otTotal + '</b><br>';
+      html += '胜/负: <b style="color:#4ecca3;">' + otWins + '</b> / <b style="color:#e94560;">' + otLosses + '</b><br>';
+      html += '胜率: <b style="color:' + (otWR >= 50 ? '#4ecca3' : '#e94560') + ';">' + otWR.toFixed(1) + '%</b><br>';
+      html += '盈亏: <b style="color:' + (otProfit >= 0 ? '#4ecca3' : '#e94560') + ';">' + (otProfit >= 0 ? '+' : '') + otProfit.toLocaleString() + '</b>';
+      html += '</div></div>';
+
+      html += '</div>';
+
+      // 结论
+      var wrDrop = normalWR - otWR;
+      html += '<div style="background:rgba(255,255,255,0.04);border-radius:8px;padding:10px;margin-bottom:8px;">';
+      html += '<div style="font-size:12px;font-weight:bold;color:#ffd93d;margin-bottom:4px;">📋 数据结论</div>';
+      if (otTotal === 0) {
+        html += '<div style="font-size:11px;color:#888;">暂无超时数据。遵守时间纪律，保持胜率！</div>';
+      } else {
+        html += '<div style="font-size:11px;color:#aaa;line-height:1.6;">';
+        html += '超时后胜率下降 <b style="color:#e94560;">' + wrDrop.toFixed(1) + '%</b>（' + normalWR.toFixed(1) + '% → ' + otWR.toFixed(1) + '%）<br>';
+        html += '超时后盈亏: <b style="color:' + (otProfit >= 0 ? '#4ecca3' : '#e94560') + ';">' + (otProfit >= 0 ? '+' : '') + otProfit.toLocaleString() + '</b>';
+        if (otProfit < 0) {
+          html += ' <span style="color:#e94560;">⚠️ 超时确实在亏钱！</span>';
+        }
+        html += '<br>';
+        if (wrDrop > 5) {
+          html += '<span style="color:#e94560;">🔴 超时对你的胜率有显著负面影响，建议严格遵守时间限制</span>';
+        } else if (wrDrop > 0) {
+          html += '<span style="color:#ffd93d;">🟡 超时有轻微负面影响，注意控制时长</span>';
+        } else {
+          html += '<span style="color:#4ecca3;">🟢 当前数据显示超时未影响胜率，但仍需警惕</span>';
+        }
+        html += '</div>';
+      }
+      html += '</div>';
+
+      // 超时次数统计
+      var otSessions = 0;
+      for (var si = 0; si < sessions.length; si++) {
+        var sl = sessions[si].sessionLog || [];
+        for (var sli = 0; sli < sl.length; sli++) {
+          if (sl[sli].isOvertime) { otSessions++; break; }
+        }
+      }
+      var curHasOT = false;
+      for (var cli = 0; cli < state.sessionLog.length; cli++) {
+        if (state.sessionLog[cli].isOvertime) { curHasOT = true; break; }
+      }
+      if (curHasOT) otSessions++;
+
+      html += '<div style="font-size:11px;color:#888;text-align:center;">';
+      html += '累计 ' + otSessions + ' 个会话发生超时 | 本靴超时 ' + state.overtimeLockCount + ' 次';
+      html += '</div>';
+
+      html += '</div>'; // end Tab 7
+
       // ===== 分析建议 =====
       const best = ranked[0];
       if (best && best.winRate >= 60) {
@@ -9864,8 +10385,26 @@ function openReview() {
     if (obsStats.strategies.length > 0) {
       var sortedStrats = obsStats.strategies.slice().sort(function(a, b) { return b.hitRate - a.hitRate; });
       html += '<div style="max-height:180px;overflow-y:auto;">';
-      html += '<div style="display:grid;grid-template-columns:2.5fr 1fr 1fr 1fr 1.4fr 1.2fr;gap:2px;padding:3px 6px;font-size:10px;color:#888;border-bottom:1px solid rgba(255,255,255,0.1);font-weight:bold;">';
-      html += '<div>策略</div><div style="text-align:center;">次数</div><div style="text-align:center;">命中</div><div style="text-align:center;">命中率</div><div style="text-align:center;">显著性</div><div style="text-align:center;">趋势</div></div>';
+      html += '<div style="display:grid;grid-template-columns:2.1fr 0.9fr 0.9fr 1fr 1fr 0.9fr 1.1fr 1.3fr;gap:2px;padding:3px 6px;font-size:10px;color:#888;border-bottom:1px solid rgba(255,255,255,0.1);font-weight:bold;">';
+      html += '<div>策略</div><div style="text-align:center;">次数</div><div style="text-align:center;">命中</div><div style="text-align:center;">命中率</div><div style="text-align:center;">显著性</div><div style="text-align:center;">趋势</div><div style="text-align:center;" title="频率=每靴平均触发次数。高频(≥5%手)值得采；中频(2~5%)可采；低频/极低频(<2%)采集成本高，基本不值得">频率</div><div style="text-align:center;" title="结论=以押庄盈亏线51.28%为基准，经37策略多重比较校正(α=0.05/37)。已定论=可下结论；观察·+N=还需N手非和样本才能定论；≈随机=偏离太近基本等同随机">结论</div></div>';
+      // 基准对照行（傻瓜基线，供候选策略对比）
+      var obsBase = computeObsBaselines();
+      var baseList = [obsBase.follow, obsBase.banker, obsBase.player];
+      for (var bi = 0; bi < baseList.length; bi++) {
+        var obr = baseList[bi];
+        if (obr.total <= 0) continue;
+        var obClr = obr.winRate >= 55 ? '#4ecca3' : (obr.winRate >= 50 ? '#ffd93d' : '#e94560');
+        html += '<div style="display:grid;grid-template-columns:2.1fr 0.9fr 0.9fr 1fr 1fr 0.9fr 1.1fr 1.3fr;gap:2px;padding:2px 6px;font-size:11px;border-bottom:1px dashed rgba(255,255,255,0.15);background:rgba(255,255,255,0.03);">';
+        html += '<div style="color:#ffd93d;white-space:nowrap;" title="傻瓜基准（非策略）：不做任何路型判断的基线。候选策略应明显高于它（如+3%以上）才有价值。恒押庄含0.95佣金需>51.28%才盈利">📏 ' + obr.name + '</div>';
+        html += '<div style="text-align:center;color:#888;">' + obr.total + '</div>';
+        html += '<div style="text-align:center;color:#888;">' + obr.wins + '</div>';
+        html += '<div style="text-align:center;color:' + obClr + ';font-weight:bold;">' + obr.winRate.toFixed(1) + '%</div>';
+        html += '<div style="text-align:center;color:#666;">—</div>';
+        html += '<div style="text-align:center;color:#666;">—</div>';
+        html += '<div style="text-align:center;color:#666;">—</div>';
+        html += '<div style="text-align:center;color:#666;">—</div>';
+        html += '</div>';
+      }
       for (var oi = 0; oi < sortedStrats.length; oi++) {
         var os = sortedStrats[oi];
         var oClr = os.hitRate >= 55 ? '#4ecca3' : (os.hitRate >= 50 ? '#ffd93d' : '#e94560');
@@ -9881,18 +10420,22 @@ function openReview() {
             sigHtml = '<span style="color:#e94560;" title="p=' + (sigTest ? sigTest.pValueDisplay : '-') + '（随机波动）">❌ 不显著</span>';
           }
         }
-        html += '<div style="display:grid;grid-template-columns:2.5fr 1fr 1fr 1fr 1.4fr 1.2fr;gap:2px;padding:2px 6px;font-size:11px;border-bottom:1px solid rgba(255,255,255,0.04);">';
+        html += '<div style="display:grid;grid-template-columns:2.1fr 0.9fr 0.9fr 1fr 1fr 0.9fr 1.1fr 1.3fr;gap:2px;padding:2px 6px;font-size:11px;border-bottom:1px solid rgba(255,255,255,0.04);">';
         html += '<div style="color:#e0e0e0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + os.strategy + '">' + os.strategy + '</div>';
         html += '<div style="text-align:center;color:#888;">' + os.total + '</div>';
         html += '<div style="text-align:center;color:#888;">' + os.wins + '</div>';
         html += '<div style="text-align:center;color:' + oClr + ';font-weight:bold;">' + os.hitRate.toFixed(1) + '%</div>';
         html += '<div style="text-align:center;">' + sigHtml + '</div>';
         html += '<div style="display:flex;align-items:center;">' + oBar + '</div>';
+        var oFreq = getObsStrategyFrequency(os, obsStats.totalShoes);
+        html += '<div style="text-align:center;"><span style="font-size:10px;color:' + oFreq.tier.c + ';white-space:nowrap;" title="触发率~' + (oFreq.rate * 100).toFixed(1) + '%，当前' + os.nonTieRounds + '手，到500手非和样本还需约' + oFreq.shoesNeed + '靴（约' + oFreq.days + '天，按50靴/天）">' + oFreq.perShoe.toFixed(1) + '次/靴</span></div>';
+        var oVerdict = getObsStrategyVerdict(os);
+        html += '<div style="text-align:center;"><span style="font-size:10px;color:' + oVerdict.color + ';white-space:nowrap;" title="' + oVerdict.title + '">' + oVerdict.label + '</span></div>';
         html += '</div>';
       }
       html += '</div>';
       // 显著性说明
-      html += '<div style="margin-top:4px;font-size:10px;color:#666;">📊 显著性=卡方检验(p<0.05)，样本≥5才可靠。✅显著表示该策略表现非随机，❌不显著表示可能是运气。</div>';
+      html += '<div style="margin-top:4px;font-size:10px;color:#666;">📊 显著性=卡方检验(p<0.05)，样本≥5才可靠。结论栏以押庄盈亏线51.28%为基准、经37策略多重比较校正：<span style="color:#e94560;">已定论·无效</span>=确证无优势可停用；<span style="color:#ffd93d;">观察·+N</span>=还需N手非和样本才能定论；<span style="color:#888;">≈随机</span>=偏离太近基本等同随机。悬停查看详情。</div>';
     } else {
       html += '<div style="font-size:11px;color:#888;">暂无策略统计数据，继续录入更多手数以生成数据</div>';
     }
@@ -10377,6 +10920,7 @@ async function enableFileStorage() {
     _lastFileSaveInfo = { time: Date.now(), size: initStr.length, name: handle.name };
     markSaveNeeded();
     renderAll();
+    openSettings('data'); // 刷新设置面板，显示"已启用"状态
     alert('✅ 本地文件存储已启用！\n\n数据将自动保存到：\n' + handle.name + '\n\n清空浏览器缓存也不会丢失数据。');
   } catch(e) {
     if (e.name !== 'AbortError') {
@@ -10391,6 +10935,7 @@ async function disableFileStorage() {
   await _clearFileHandle();
   markSaveNeeded();
   renderAll();
+  openSettings('data'); // 刷新设置面板，显示"未启用"状态
   alert('已切换为浏览器本地存储模式。');
 }
 
@@ -10460,7 +11005,7 @@ function clearTestProfit() {
 // 设置面板
 // ============================================================
 
-function openSettings() {
+function openSettings(presetTab) {
   const modal = document.getElementById('modalOverlay');
   document.getElementById('modalTitle').textContent = '⚙️ 系统设置';
   const s = state.settings;
@@ -10501,6 +11046,34 @@ function openSettings() {
   html += '<div class="setting-row"><label>休息时长（分钟）</label>';
   html += '<input type="number" value="' + s.breakDuration + '" min="1" max="60" onchange="updateSetting(\'breakDuration\', parseInt(this.value)||10)" style="width:60px;">';
   html += '</div>';
+
+  // 超时锁设置（仅实战模式生效）
+  html += '<div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.1);">';
+  html += '<div style="font-size:12px;font-weight:bold;color:#ffd93d;margin-bottom:6px;">⏱ 超时锁（仅实战模式）</div>';
+  html += '<div style="font-size:10px;color:#888;margin-bottom:8px;">采集/录单模式不受此限制</div>';
+
+  html += '<div class="setting-row"><label>启用超时锁</label>';
+  html += '<input type="checkbox" ' + (s.overtimeLockEnabled ? 'checked' : '') + ' onchange="updateSetting(\'overtimeLockEnabled\', this.checked)" style="width:auto;">';
+  html += '</div>';
+
+  html += '<div class="setting-row"><label>超时冷却（分钟）</label>';
+  html += '<input type="number" value="' + s.overtimeCooldownMinutes + '" min="5" max="60" onchange="updateSetting(\'overtimeCooldownMinutes\', parseInt(this.value)||15)" style="width:60px;">';
+  html += '</div>';
+
+  html += '<div class="setting-row"><label>注码折扣比例</label>';
+  html += '<select id="setOvertimeDiscount" onchange="updateSetting(\'overtimeStakeDiscount\', parseFloat(this.value))">';
+  html += '<option value="1.0"' + (s.overtimeStakeDiscount === 1.0 ? ' selected' : '') + '>不打折 (100%)</option>';
+  html += '<option value="0.8"' + (s.overtimeStakeDiscount === 0.8 ? ' selected' : '') + '>8折 (80%)</option>';
+  html += '<option value="0.7"' + (s.overtimeStakeDiscount === 0.7 ? ' selected' : '') + '>7折 (70%)</option>';
+  html += '<option value="0.6"' + (s.overtimeStakeDiscount === 0.6 ? ' selected' : '') + '>6折 (60%)</option>';
+  html += '<option value="0.5"' + (s.overtimeStakeDiscount === 0.5 ? ' selected' : '') + '>5折 (50%)</option>';
+  html += '</select></div>';
+
+  html += '<div class="setting-row"><label>需要勾选声明</label>';
+  html += '<input type="checkbox" ' + (s.overtimeDeclarationRequired ? 'checked' : '') + ' onchange="updateSetting(\'overtimeDeclarationRequired\', this.checked)" style="width:auto;">';
+  html += '</div>';
+  html += '</div>';
+
   html += '</div>'; // end tabTime
 
   // Tab 2: 盈亏限制
@@ -10565,6 +11138,12 @@ function openSettings() {
   html += '<div style="max-height:180px;overflow-y:auto;margin-bottom:8px;">';
   // 列出所有内建策略
   const builtinKeys = Object.keys(STRATEGIES);
+  // 观察数据聚合（只读，与复盘同一数据源，不修改任何状态）
+  var obsStatsMap = {};
+  if (typeof compileAllObservedStats === 'function') {
+    var obsStatsArr = compileAllObservedStats().strategies || [];
+    for (var oi2 = 0; oi2 < obsStatsArr.length; oi2++) { obsStatsMap[obsStatsArr[oi2].strategy] = obsStatsArr[oi2]; }
+  }
   for (var si = 0; si < builtinKeys.length; si++) {
     var sk = builtinKeys[si];
     var st = STRATEGIES[sk];
@@ -10573,19 +11152,36 @@ function openSettings() {
     var isEnabled = state.strategyEnabled[stName] !== false; // 默认启用
     html += '<div style="display:flex;justify-content:space-between;align-items:center;padding:3px 4px;border-bottom:1px solid rgba(255,255,255,0.04);">';
     html += '<label style="font-size:11px;color:#ccc;cursor:pointer;"><input type="checkbox" ' + (isEnabled ? 'checked' : '') + ' onchange="toggleStrategy(\'' + stName.replace(/'/g, "\\'") + '\', this.checked)" style="margin-right:4px;">' + st.name + '</label>';
-    // 显示滚动胜率（如果有）
+    // 显示滚动胜率（近N次）+ 观察累计命中率
     var sRolling = getRollingWR(stName);
     var sNote = '';
     if (stName.indexOf('点数优势') >= 0 || stName.indexOf('6点规则') >= 0 || stName.indexOf('6点庄补死') >= 0) {
       sNote = ' <span style="font-size:9px;color:#ffd93d;">📝需手动输入点数</span>';
     }
+    var rightHtml = sNote;
     if (sRolling !== null) {
       var sColor = sRolling < 0.5 ? '#e94560' : (sRolling >= 0.65 ? '#4ecca3' : '#ffd93d');
       var sLen = (state.strategyRecentResults[stName] || []).length;
-      html += '<span style="font-size:10px;color:' + sColor + ';">近' + sLen + '次' + (sRolling * 100).toFixed(0) + '%</span>' + sNote;
+      rightHtml += '<span style="font-size:10px;color:' + sColor + ';">近' + sLen + '次' + (sRolling * 100).toFixed(0) + '%</span>';
     } else {
-      html += '<span style="font-size:10px;color:#666;">暂无数据</span>' + sNote;
+      rightHtml += '<span style="font-size:10px;color:#666;">暂无近况</span>';
     }
+    // 观察累计命中率（与复盘"观察数据"表同一口径）
+    var obsE = obsStatsMap[stName];
+    if (obsE && obsE.nonTieRounds > 0) {
+      var oClr2 = obsE.hitRate >= 55 ? '#4ecca3' : (obsE.hitRate >= 50 ? '#ffd93d' : '#e94560');
+      var oSig = '<span style="color:#888;" title="样本不足（<5次）检验不可靠">⚠️</span>';
+      if (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer && obsE.nonTieRounds >= 5) {
+        var oT = StatsAnalyzer.chiSquareTest(obsE.wins, obsE.nonTieRounds, 0.5);
+        oSig = (oT && oT.isSignificant)
+          ? '<span style="color:#4ecca3;" title="显著非随机">✅</span>'
+          : '<span style="color:#e94560;" title="不显著/随机波动">❌</span>';
+      }
+      rightHtml += '<br><span style="font-size:10px;color:' + oClr2 + ';">观察:' + obsE.nonTieRounds + '手 ' + obsE.hitRate.toFixed(1) + '% ' + oSig + '</span>';
+    } else {
+      rightHtml += '<br><span style="font-size:10px;color:#555;">观察:无数据</span>';
+    }
+    html += '<div style="text-align:right;line-height:1.5;">' + rightHtml + '</div>';
     html += '</div>';
   }
   html += '</div>';
@@ -10657,6 +11253,8 @@ function openSettings() {
   html += '<button class="btn btn-sm" style="background:#2d2d44;color:#ffd93d;" onclick="closeModal(); if(confirm(\'结束当前会话并保存？\'))endSession(true)">📥 结束保存</button>';
   html += '<button class="btn btn-sm" style="' + (state.observationMode ? 'background:#0f3a1e;color:#4ecca3;border:1px solid #4ecca3;box-shadow:0 0 6px rgba(78,204,163,0.25);' : 'background:#2d2d44;color:#888;') + '" onclick="toggleObsMode()">🔬 观察模式' + (state.observationMode ? ' ●' : ' ○') + '</button>';
   html += '<button class="btn btn-sm" style="background:#2d2d44;color:#ffd93d;" onclick="exportObservedData()" title="导出观察数据">📤 导出数据</button>';
+  html += '<button class="btn btn-sm" style="background:#0f3a1e;color:#4ecca3;border:1px solid #4ecca3;" onclick="importObservedData()" title="导入观察数据备份（obs-backup / obs-export 格式）">📥 导入观察数据</button>';
+  html += '<button class="btn btn-sm" style="background:#3a1520;color:#e94560;border:1px solid #e94560;" onclick="clearObservedData()" title="清空观察靴及策略统计（近期结果/失败/连胜），实战会话不受影响">🗑 清理观察数据</button>';
   html += '</div>';
 
   html += '<div style="font-size:12px;font-weight:bold;color:#4ecca3;margin-bottom:6px;">📊 数据管理</div>';
@@ -10722,8 +11320,17 @@ function openSettings() {
   html += '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;">';
   html += '<input type="checkbox" id="chkObsAutoBackup" ' + (state._obsAutoBackup !== false ? 'checked' : '') + ' onchange="state._obsAutoBackup = this.checked; markSaveNeeded();" style="accent-color:#4ecca3;">';
   html += '<span style="color:#e0e0e0;">📤 观察模式自动备份</span>';
-  html += '<span style="font-size:10px;color:#888;">每靴完成时自动下载JSON备份文件</span>';
-  html += '</label></div>';
+  html += '<span style="font-size:10px;color:#888;">每靴完成时自动备份JSON文件</span>';
+  html += '</label>';
+  // 备份目录状态与设置按钮
+  html += '<div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:space-between;gap:8px;">';
+  html += '<span style="font-size:10px;color:#888;" id="obsDirStatus">备份目录: 未设置（每靴自动下载）</span>';
+  html += '<span style="white-space:nowrap;">';
+  html += '<button class="btn btn-sm" style="background:#0f3a1e;color:#4ecca3;border:1px solid #4ecca3;font-size:10px;padding:2px 8px;" onclick="setObsBackupDir()">📂 设置备份目录</button>';
+  html += '<button class="btn btn-sm" style="background:#2d2d44;color:#ffd93d;font-size:10px;padding:2px 8px;margin-left:4px;" onclick="clearObsBackupDir()">取消</button>';
+  html += '</span>';
+  html += '</div>';
+  html += '</div>';
   // 文件存储状态
   html += '<div style="margin-top:10px;padding:8px;background:rgba(255,255,255,0.03);border-radius:4px;font-size:11px;line-height:1.6;">';
   if (state._fileStorageEnabled) {
@@ -10763,6 +11370,25 @@ function openSettings() {
 
   document.getElementById('modalBody').innerHTML = html;
   modal.classList.add('show');
+  if (presetTab) {
+    // 渲染后切换到指定 Tab（如 'data'）
+    setTimeout(function() { switchSettingTab(presetTab); }, 0);
+  }
+  // 异步查询观察备份目录状态并更新显示
+  (async function() {
+    try {
+      var dir = await _getObsDirHandle();
+      var statusEl = document.getElementById('obsDirStatus');
+      if (!statusEl) return;
+      if (dir && dir.name) {
+        statusEl.textContent = '备份目录: ' + dir.name + ' ✓（每靴自动写入JSON）';
+        statusEl.style.color = '#4ecca3';
+      } else {
+        statusEl.textContent = '备份目录: 未设置（每靴自动下载）';
+        statusEl.style.color = '#888';
+      }
+    } catch(e) {}
+  })();
 }
 
 function switchSettingTab(tab) {
@@ -11015,7 +11641,15 @@ setInterval(function() {
       const remain = Math.max(0, Math.floor((state.lockUntil - Date.now()) / 1000));
       lockEl.textContent = '⏱ ' + formatTime(remain);
       lockEl.style.display = '';
-      if (remain <= 0 && state.locked) unlockSystem(false);
+      if (remain <= 0 && state.locked) {
+        // 超时冷却到期：显示声明弹窗而非自动解锁
+        if (state.lockReason === 'overtime' && state.settings.overtimeDeclarationRequired) {
+          state.lockUntil = null;
+          showOvertimeDeclaration();
+        } else {
+          unlockSystem(false);
+        }
+      }
     } else {
       lockEl.style.display = 'none';
     }

@@ -1,2 +1,15 @@
 .claude/settings.local.json
 baccarat-data.json
+.claude/
+output/
+data/
+_review_math_analysis.py
+_test_kr1_ux.js
+_test_kr2_security.js
+_test_kr3_business.js
+_test_kr4_ops.js
+_test_qa_full.js
+export_obs_0801_0802.js
+gen_report.js
+Readme.md
+run_all_tests.js
