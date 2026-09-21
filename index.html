@@ -590,6 +590,7 @@ body {
   <div style="display:flex;gap:4px;margin-top:4px;width:100%;">
     <span id="modeLabel" style="font-size:11px;align-self:center;padding:2px 8px;border-radius:4px;background:#2d2d44;color:#aaa;">📋 铺牌模式</span>
     <button class="btn btn-sm" style="background:#533483;color:#fff;" onclick="openSettings()">⚙️ 设置</button>
+    <button class="btn btn-sm" style="background:#0f3a1e;color:#4ecca3;border:1px solid rgba(78,204,163,0.4);" onclick="openWallet()" title="真实钱包 EV 审计：记录你真实下注的金额/桌型/抽水与返水，算每手真实损耗与返水抵扣后 EV">💼 钱包EV</button>
     <button class="btn btn-sm" style="background:#533483;color:#fff;" onclick="openReview()">📊 复盘</button>
     <span style="flex:1;"></span>
     <span id="headerTimer" style="font-size:11px;color:#888;align-self:center;"></span>
@@ -660,6 +661,11 @@ body {
 </div>
 
 <div class="container">
+
+  <!-- 免责声明 -->
+  <div style="grid-column:1 / -1;margin-bottom:10px;padding:8px 12px;background:rgba(255,217,61,0.06);border:1px solid rgba(255,217,61,0.22);border-radius:8px;font-size:11px;color:#c9b45a;line-height:1.6;">
+    ⚠️ 免责声明：百家乐为负期望游戏（庄约 -1.06%、闲约 -1.24%、和约 -14.4%），每一手结果相互独立。本工具展示的策略命中率与「统计显著」均为<strong>历史样本内表现</strong>，不构成对未来盈利的预测或保证；不存在能长期战胜庄家优势的下注方法。请理性娱乐，善用止损/止盈/时间锁控制风险，量力而行。
+  </div>
 
   <!-- 左列 -->
   <div>
@@ -769,7 +775,7 @@ body {
       <div class="ref-grid" id="refGrid" style="display:none;">
         <div class="ref-item" onclick="showDetail('trend_follow')">
           <div class="ref-name">📈 追趋势</div>
-          <div class="ref-desc">数据验证53.7%，上局出啥下啥</div>
+          <div class="ref-desc">样本内回测53.7%，上局出啥下啥</div>
           <span class="ref-tag t-pos">平推</span>
         </div>
         <div class="ref-item" onclick="showDetail('jump_dragon')">
@@ -1493,80 +1499,19 @@ function initState() {
     state.strategyRecentResults = state.strategyRecentResults || {};
     state.strategyEnabled = state.strategyEnabled || {};
     state.strategyProgressionSelect = state.strategyProgressionSelect || {};
+    // 默认禁用的策略（数据验证低于随机，需手动开启；其余策略默认启用）
     if (state.strategyEnabled['排排连高端玩法'] === undefined) {
-      state.strategyEnabled['排排连高端玩法'] = false; // 默认禁用（数据验证31.5%低于随机）
+      // 2026-09-03 复审(81靴/4976手重放, 报告 output/0024): 总53.0%(n=389) 未过校正线；但闲向58.8%(n=199)仍在观察、
+      // 庄向仅46.8%(n=190) 拉垮整体 → 维持禁用，等闲向+241手后复审。旧注释31.5%为"推荐错位bug"污染期数据已作废。
+      state.strategyEnabled['排排连高端玩法'] = false;
     }
     if (state.strategyEnabled['长龙回头不过3'] === undefined) {
-      state.strategyEnabled['长龙回头不过3'] = false; // 默认禁用（数据验证33.3%低于随机）
+      // 2026-09-03 复审: 81靴实测52.2%(n=92) 样本不足未定论(旧注33.3%为污染期数据) → 维持禁用。
+      state.strategyEnabled['长龙回头不过3'] = false;
     }
     if (state.strategyEnabled['三一式打法'] === undefined) {
-      state.strategyEnabled['三一式打法'] = false; // 默认禁用（数据验证38.8%低于随机）
-    }
-    if (state.strategyEnabled['追趋势'] === undefined) {
-      state.strategyEnabled['追趋势'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['三珠定路'] === undefined) {
-      state.strategyEnabled['三珠定路'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['跳反'] === undefined) {
-      state.strategyEnabled['跳反'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['金手指'] === undefined) {
-      state.strategyEnabled['金手指'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['双龙突破'] === undefined) {
-      state.strategyEnabled['双龙突破'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['白路'] === undefined) {
-      state.strategyEnabled['白路'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['庄对闲连'] === undefined) {
-      state.strategyEnabled['庄对闲连'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['珠路双跳'] === undefined) {
-      state.strategyEnabled['珠路双跳'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['三珠反式'] === undefined) {
-      state.strategyEnabled['三珠反式'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['稳势'] === undefined) {
-      state.strategyEnabled['稳势'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['一居室突破'] === undefined) {
-      state.strategyEnabled['一居室突破'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['连续三跳'] === undefined) {
-      state.strategyEnabled['连续三跳'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['追跳'] === undefined) {
-      state.strategyEnabled['追跳'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['跟跳'] === undefined) {
-      state.strategyEnabled['跟跳'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['跳三注'] === undefined) {
-      state.strategyEnabled['跳三注'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['跳五注'] === undefined) {
-      state.strategyEnabled['跳五注'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['庄闲对破'] === undefined) {
-      state.strategyEnabled['庄闲对破'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['6点庄补死'] === undefined) {
-      state.strategyEnabled['6点庄补死'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['6点闲补死'] === undefined) {
-      state.strategyEnabled['6点闲补死'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['见龙下注'] === undefined) {
-      state.strategyEnabled['见龙下注'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['龙尾'] === undefined) {
-      state.strategyEnabled['龙尾'] = true; // 默认启用
-    }
-    if (state.strategyEnabled['盲注'] === undefined) {
-      state.strategyEnabled['盲注'] = false; // 默认禁用
+      // 2026-09-03 复审: 81靴实测50.3%(n=185) ≈随机无优势(旧注38.8%为污染期数据) → 维持禁用。
+      state.strategyEnabled['三一式打法'] = false;
     }
     state.customStrategies = state.customStrategies || [];
     state.chaseState = state.chaseState || null;
@@ -1606,6 +1551,29 @@ function initState() {
           if (state.sessionStats && state.sessionStats.strategyStats && state.sessionStats.strategyStats.hasOwnProperty(oldN)) {
             if (!state.sessionStats.strategyStats.hasOwnProperty(newN)) state.sessionStats.strategyStats[newN] = state.sessionStats.strategyStats[oldN];
             delete state.sessionStats.strategyStats[oldN];
+          }
+        }
+      })();
+      // 清理历史存档中的幽灵策略键（曾批量写入启用开关、但从未在 STRATEGIES 注册表实现本体）
+      // 放在改名迁移之后执行，避免误删待迁移的旧名称数据。
+      (function() {
+        if (typeof STRATEGIES === 'undefined') return;
+        var valid = {};
+        for (var vk in STRATEGIES) { if (STRATEGIES.hasOwnProperty(vk)) valid[vk] = true; }
+        var cs = state.customStrategies || [];
+        for (var ci = 0; ci < cs.length; ci++) { if (cs[ci] && cs[ci].name) valid[cs[ci].name] = true; }
+        var cleanFields = ['strategyEnabled', 'strategyFailures', 'strategyWinStreaks', 'strategyRecentResults', 'strategyProgressionSelect'];
+        for (var cf = 0; cf < cleanFields.length; cf++) {
+          var fld = cleanFields[cf];
+          if (state[fld] && typeof state[fld] === 'object') {
+            for (var ck in state[fld]) {
+              if (state[fld].hasOwnProperty(ck) && !valid[ck]) delete state[fld][ck];
+            }
+          }
+        }
+        if (state.sessionStats && state.sessionStats.strategyStats) {
+          for (var ssk in state.sessionStats.strategyStats) {
+            if (state.sessionStats.strategyStats.hasOwnProperty(ssk) && !valid[ssk]) delete state.sessionStats.strategyStats[ssk];
           }
         }
       })();
@@ -1672,6 +1640,12 @@ function initState() {
   if (state.dailyStats.date !== today) {
     state.dailyStats = defaultDailyStats();
   }
+  // 2026-09-04 R1 钱包 EV 审计：真实下注记录（两个 init 分支统一补缺，旧存档自动兼容）
+  state.walletLog = state.walletLog || [];
+  if (!state.walletSettings || typeof state.walletSettings !== 'object') state.walletSettings = {};
+  if (state.walletSettings.rebateMode !== 'loss') state.walletSettings.rebateMode = 'flow'; // flow=按流水 / loss=按净输
+  if (typeof state.walletSettings.rebateRate !== 'number' || isNaN(state.walletSettings.rebateRate)) state.walletSettings.rebateRate = 0; // %
+  state.walletSeq = state.walletSeq || 0;
 }
 
 // ============================================================
@@ -1885,11 +1859,27 @@ function replayAnalyzeRoad(road) {
       const act = sug.action;
       if (!act) continue;
       const key = sug.strategy || sug.title || sug.type || ('signal_' + si);
-      if (!results[key]) results[key] = { total: 0, wins: 0, losses: 0, ties: 0 };
-      results[key].total++;
-      if (t === 'T') results[key].ties++;
-      else if (act === t) results[key].wins++;
-      else results[key].losses++;
+      if (!results[key]) {
+        // 2026-09-03 side 化(P0-2): 同 compileShoeAnalysis 口径，按建议押向分桶
+        results[key] = { total: 0, wins: 0, losses: 0, ties: 0,
+          bTotal: 0, bWins: 0, bLosses: 0, bTies: 0,
+          pTotal: 0, pWins: 0, pLosses: 0, pTies: 0 };
+      }
+      const rk = results[key];
+      rk.total++;
+      if (t === 'T') {
+        rk.ties++;
+        if (act === 'B') { rk.bTotal++; rk.bTies++; }
+        else if (act === 'P') { rk.pTotal++; rk.pTies++; }
+      } else if (act === t) {
+        rk.wins++;
+        if (act === 'B') { rk.bTotal++; rk.bWins++; }
+        else if (act === 'P') { rk.pTotal++; rk.pWins++; }
+      } else {
+        rk.losses++;
+        if (act === 'B') { rk.bTotal++; rk.bLosses++; }
+        else if (act === 'P') { rk.pTotal++; rk.pLosses++; }
+      }
     }
     state.road.push(t);
   }
@@ -1913,10 +1903,42 @@ function replayAnalyzeRoad(road) {
       losses: r.losses,
       ties: r.ties,
       hitRate: nonTie > 0 ? (r.wins / nonTie * 100) : 0,
-      nonTieRounds: nonTie
+      nonTieRounds: nonTie,
+      bTotal: r.bTotal, bWins: r.bWins, bLosses: r.bLosses, bTies: r.bTies,
+      pTotal: r.pTotal, pWins: r.pWins, pLosses: r.pLosses, pTies: r.pTies
     });
   }
   return arr;
+}
+
+// 2026-09-03: 一次性数据迁移——用当前引擎对全部观察靴逐手重放，补齐每策略的庄/闲(Side)口径统计。
+// 只读计算：仅覆盖每靴 analysis（写入 bTotal/bWins/bLosses/bTies/pTotal/... side 字段），
+// 不改路单/时间戳/手数；对 replayAnalyzeRoad 单靴异常自动跳过并保留原 analysis。
+// 依据: output/0024-bps-策略审查-2026-09-03.md P0-2（旧数据无押向，无法按庄51.28%/闲50%分线判定）
+function rebuildObservedSideData() {
+  var shoes = state.observedShoes || [];
+  var todo = [];
+  for (var i = 0; i < shoes.length; i++) {
+    var sh = shoes[i];
+    var road = sh.road || sh.roadSummary || [];
+    if (road.length >= 3) todo.push(sh);
+  }
+  if (todo.length === 0) { alert('没有可重放的路单数据。'); return; }
+  if (!confirm('将用当前引擎对 ' + todo.length + ' 靴逐手重放（浏览器内约需 1~3 分钟，期间页面会短暂无响应），\n补齐每策略的押庄/押闲(Side)统计并覆盖每靴 analysis。\n\n路单与手数数据不变，仅统计重算。\n确定开始？')) return;
+  var done = 0, skipped = 0;
+  for (var j = 0; j < todo.length; j++) {
+    var sh2 = todo[j];
+    var road2 = sh2.road || sh2.roadSummary;
+    try {
+      var arr = replayAnalyzeRoad(road2);
+      if (arr && arr.length > 0) { sh2.analysis = arr; done++; }
+      else { skipped++; }
+    } catch (e) { skipped++; }
+  }
+  markSaveNeeded();
+  saveState();
+  renderAll();
+  alert('✅ 重放完成：' + done + ' 靴已补齐 Side 口径' + (skipped > 0 ? '，' + skipped + ' 靴跳过(保留原数据)' : '') + '。\n现在每策略可按主押侧盈亏线判定：押庄 51.28%(含佣金)/押闲 50%(无佣金)。');
 }
 
 function endObservedShoe() {
@@ -1971,21 +1993,32 @@ function compileShoeAnalysis() {
     // 回退: 若无 recommendations，使用 betAdvice 单条
     var recs = entry.recommendations || [];
     if (recs.length === 0 && entry.betAdvice && entry.betAdvice.strategy) {
-      recs = [{ strategy: entry.betAdvice.strategy, correct: entry.betAdvice.action === entry.actualResult }];
+      recs = [{ strategy: entry.betAdvice.strategy, action: entry.betAdvice.action, correct: entry.betAdvice.action === entry.actualResult }];
     }
     for (var j = 0; j < recs.length; j++) {
       var rec = recs[j];
       var sn = rec.strategy || 'unknown';
       if (!strategies[sn]) {
-        strategies[sn] = { total: 0, wins: 0, losses: 0, ties: 0 };
+        // 2026-09-03 side 化(P0-2): 按建议押向分桶，押闲盈亏线 50% 与押庄 51.28% 分开判定
+        strategies[sn] = { total: 0, wins: 0, losses: 0, ties: 0,
+          bTotal: 0, bWins: 0, bLosses: 0, bTies: 0,
+          pTotal: 0, pWins: 0, pLosses: 0, pTies: 0 };
       }
-      strategies[sn].total++;
+      var s2 = strategies[sn];
+      var act = rec.action;
+      s2.total++;
       if (entry.actualResult === 'T') {
-        strategies[sn].ties++;
+        s2.ties++;
+        if (act === 'B') { s2.bTotal++; s2.bTies++; }
+        else if (act === 'P') { s2.pTotal++; s2.pTies++; }
       } else if (rec.correct) {
-        strategies[sn].wins++;
+        s2.wins++;
+        if (act === 'B') { s2.bTotal++; s2.bWins++; }
+        else if (act === 'P') { s2.pTotal++; s2.pWins++; }
       } else {
-        strategies[sn].losses++;
+        s2.losses++;
+        if (act === 'B') { s2.bTotal++; s2.bLosses++; }
+        else if (act === 'P') { s2.pTotal++; s2.pLosses++; }
       }
     }
   }
@@ -2001,7 +2034,9 @@ function compileShoeAnalysis() {
       losses: s.losses,
       ties: s.ties,
       hitRate: nonTie > 0 ? (s.wins / nonTie * 100) : 0,
-      nonTieRounds: nonTie
+      nonTieRounds: nonTie,
+      bTotal: s.bTotal, bWins: s.bWins, bLosses: s.bLosses, bTies: s.bTies,
+      pTotal: s.pTotal, pWins: s.pWins, pLosses: s.pLosses, pTies: s.pTies
     });
   }
   return result;
@@ -2021,19 +2056,30 @@ function compileAllObservedStats() {
   for (var j = 0; j < allAnalyses.length; j++) {
     var a = allAnalyses[j];
     if (!all[a.strategy]) {
-      all[a.strategy] = { total: 0, wins: 0, losses: 0, ties: 0, shoes: 0 };
+      all[a.strategy] = { total: 0, wins: 0, losses: 0, ties: 0, shoes: 0,
+        bTotal: 0, bWins: 0, bLosses: 0, bTies: 0,
+        pTotal: 0, pWins: 0, pLosses: 0, pTies: 0 };
     }
-    all[a.strategy].total += a.total;
-    all[a.strategy].wins += a.wins;
-    all[a.strategy].losses += a.losses;
-    all[a.strategy].ties += a.ties;
-    all[a.strategy].shoes++;
+    var aa = all[a.strategy];
+    aa.total += a.total;
+    aa.wins += a.wins;
+    aa.losses += a.losses;
+    aa.ties += a.ties;
+    aa.shoes++;
+    aa.bTotal += a.bTotal || 0; aa.bWins += a.bWins || 0; aa.bLosses += a.bLosses || 0; aa.bTies += a.bTies || 0;
+    aa.pTotal += a.pTotal || 0; aa.pWins += a.pWins || 0; aa.pLosses += a.pLosses || 0; aa.pTies += a.pTies || 0;
   }
   var result = [];
   var names = Object.keys(all).sort();
   for (var k = 0; k < names.length; k++) {
     var s = all[names[k]];
     var nonTie = s.wins + s.losses;
+    var bN = s.bTotal || 0, pN = s.pTotal || 0;
+    // 主押侧: 仅当 side 覆盖了绝大多数出手才算"有明确主侧"，否则按混合口径
+    var sided = (bN + pN) > 0;
+    var mainSide = sided ? (bN >= pN ? 'B' : 'P') : null;
+    var bNonTie = (s.bWins || 0) + (s.bLosses || 0);
+    var pNonTie = (s.pWins || 0) + (s.pLosses || 0);
     result.push({
       strategy: names[k],
       total: s.total,
@@ -2042,7 +2088,15 @@ function compileAllObservedStats() {
       ties: s.ties,
       hitRate: nonTie > 0 ? (s.wins / nonTie * 100) : 0,
       nonTieRounds: nonTie,
-      shoes: s.shoes
+      shoes: s.shoes,
+      bTotal: bN, bWins: s.bWins || 0, bLosses: s.bLosses || 0, bTies: s.bTies || 0,
+      pTotal: pN, pWins: s.pWins || 0, pLosses: s.pLosses || 0, pTies: s.pTies || 0,
+      mainSide: mainSide,
+      sideCovered: sided,
+      bNonTieRounds: bNonTie,
+      pNonTieRounds: pNonTie,
+      bHitRate: bNonTie > 0 ? (s.bWins / bNonTie * 100) : null,
+      pHitRate: pNonTie > 0 ? (s.pWins / pNonTie * 100) : null
     });
   }
   // totalRounds 统计真实手数（各靴 rounds 之和 + 当前未保存靴），而非策略推荐条数
@@ -2051,23 +2105,33 @@ function compileAllObservedStats() {
   return { strategies: result, totalShoes: shoes.length + (state.observationMode ? 1 : 0), totalRounds: savedRounds + currentRounds };
 }
 
-// 观察策略成熟度判定：以押庄盈亏线51.28%（保守口径，按全押庄含佣金）为基准，
+// 观察策略成熟度判定：按策略主押侧盈亏线判定（押庄 51.28% 含 5% 佣金 / 押闲 50% 无佣金），
 // 做 37 策略多重比较校正（α=0.05/37 → z≈3.2），输出"还需多少非和手才能定论"
+// 2026-09-03 修复(P0-2): 原统一按 51.28% 判定会冤枉纯押闲策略(盈亏线 50%)、并让押庄
+// 50.5~51.2% 的亏损区间被误显示为"可期待"。有 side 数据时按主押侧盈亏线，无 side(旧数据)回退按押庄线并在文案注明。
 function getObsStrategyVerdict(e) {
   var n = e.nonTieRounds || 0;
-  if (n < 100) return { label: '样本不足', color: '#888', title: '非和样本仅' + n + '手(<100)，无法判断，继续采集' };
+  if (n < 100) return { label: '样本不足', color: '#888', title: '非和样本仅' + n + '手(<100)，无法判断，继续采集', side: null };
   var p = e.wins / n;
+  var bN = e.bNonTieRounds || e.bTotal || 0;
+  var pN = e.pNonTieRounds || e.pTotal || 0;
+  var mainSide = e.mainSide || null;
   var brk = 0.5128;
+  var sideTxt;
+  if (mainSide === 'P') { brk = 0.50; sideTxt = '押闲口径(无佣金)'; }
+  else if (mainSide === 'B') { sideTxt = '押庄口径(含佣金)'; }
+  else if ((bN + pN) > 0) { sideTxt = '庄闲混合无明确主侧(按押庄线近似)'; }
+  else { sideTxt = '旧数据未含方向(按押庄线近似)'; }
   var zCrit = 3.2; // 37策略多重比较校正后的95%临界值
   var se = Math.sqrt(p * (1 - p) / n);
   var zscore = (p - brk) / se;
-  if (zscore < -zCrit) return { label: '已定论·无效', color: '#e94560', title: '经多重比较校正，确认真实胜率显著低于盈亏线51.28%，可停用' };
-  if (zscore > zCrit) return { label: '已定论·有效', color: '#4ecca3', title: '经多重比较校正，确认真实胜率显著高于盈亏线51.28%' };
+  if (zscore < -zCrit) return { label: '已定论·无效', color: '#e94560', title: '[' + sideTxt + '] 经多重比较校正，确认真实胜率显著低于盈亏线' + (brk * 100).toFixed(2) + '%，可停用', side: mainSide };
+  if (zscore > zCrit) return { label: '已定论·有效', color: '#4ecca3', title: '[' + sideTxt + '] 经多重比较校正，确认真实胜率显著高于盈亏线' + (brk * 100).toFixed(2) + '%', side: mainSide };
   var d = Math.abs(p - brk);
   var need = Math.ceil(zCrit * zCrit * p * (1 - p) / (d * d));
-  if (need > 10000) return { label: '≈随机', color: '#888', title: '偏离盈亏线仅±' + (d * 100).toFixed(1) + '%，需' + need + '手才能定论，实际等同随机，建议放弃' };
+  if (need > 10000) return { label: '≈随机', color: '#888', title: '[' + sideTxt + '] 偏离盈亏线仅±' + (d * 100).toFixed(1) + '%，需' + need + '手才能定论，实际等同随机，建议放弃', side: mainSide };
   var more = Math.max(0, need - n);
-  return { label: '观察·+' + more, color: p > brk ? '#4ecca3' : '#ffd93d', title: (p > brk ? '暂高于' : '暂低于') + '盈亏线51.28%，还需约' + more + '手非和样本才能定论(多重校正95%)' };
+  return { label: '观察·+' + more, color: p > brk ? '#4ecca3' : '#ffd93d', title: '[' + sideTxt + '] ' + (p > brk ? '暂高于' : '暂低于') + '盈亏线' + (brk * 100).toFixed(2) + '%，还需约' + more + '手非和样本才能定论(多重校正95%)', side: mainSide };
 }
 
 // 观察策略触发频率与采样可行性（每靴平均触发次数 + 到500手非和样本的预估时间）
@@ -2272,6 +2336,8 @@ function saveState() {
         console.error('[saveState] 降级保存也失败，数据可能未持久化:', e2.message);
       }
     }
+    // 镜像到浏览器 IndexedDB（异步，不阻塞；容量远超 localStorage，清缓存后仍可恢复）
+    _idbStatePut(toSave);
     // 同步写入本地文件（异步，不阻塞）
     if (state._fileStorageEnabled) {
       _writeToFile(toSave).catch(function(e) { console.warn('文件同步写入失败:', e); });
@@ -2378,6 +2444,82 @@ function _clearFileHandle() {
   });
 }
 
+// ============================================================
+// 浏览器 IndexedDB 状态镜像（数据兜底）
+// 每次 saveState 异步镜像全量状态；容量远超 localStorage，清站点数据后仍可手动恢复
+// ============================================================
+function _idbStatePut(data) {
+  try {
+    var req = indexedDB.open('baccarat_state', 1);
+    req.onupgradeneeded = function() { req.result.createObjectStore('state'); };
+    req.onsuccess = function() {
+      var db = req.result;
+      try {
+        var tx = db.transaction('state', 'readwrite');
+        tx.objectStore('state').put({ k: 'current', v: data, t: Date.now() }, 'current');
+        tx.oncomplete = function() { db.close(); };
+        tx.onerror = function() { db.close(); };
+      } catch(e) { db.close(); }
+    };
+  } catch(e) {}
+}
+
+function _idbStateGet(cb) {
+  try {
+    var req = indexedDB.open('baccarat_state', 1);
+    req.onupgradeneeded = function() { req.result.createObjectStore('state'); };
+    req.onsuccess = function() {
+      var db = req.result;
+      try {
+        var g = db.transaction('state', 'readonly').objectStore('state').get('current');
+        g.onsuccess = function() { db.close(); cb(g.result || null); };
+        g.onerror = function() { db.close(); cb(null); };
+      } catch(e) { db.close(); cb(null); }
+    };
+    req.onerror = function() { cb(null); };
+  } catch(e) { cb(null); }
+}
+
+function recoverFromIdb() {
+  _idbStateGet(function(result) {
+    var data = result && result.v;
+    if (!data || data.road === undefined) {
+      alert('浏览器数据库中暂无可用镜像。\n\n镜像会在每次「保存」时自动生成，使用一段时间后即可恢复。');
+      return;
+    }
+    var label = result.t ? new Date(result.t).toLocaleString() : '未知时间';
+    var hasLocal = false;
+    try { hasLocal = !!localStorage.getItem('baccarat_state'); } catch(e) {}
+    if (!confirm('找到浏览器数据库镜像（' + label + '）。\n\n' + (hasLocal ? '当前本地已有数据，将用镜像覆盖。' : '当前本地无数据，将恢复镜像。') + '\n\n确定继续？')) return;
+    state = data;
+    // 兼容补齐（不调用 initState，避免被可能为空的 localStorage 重置）
+    state.settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
+    state.sessionStats = state.sessionStats || { roundsPlayed: 0, roundsWon: 0, roundsLost: 0, roundsTied: 0, profitLoss: 0, strategyStats: {}, turnover: 0, bankerBetAmount: 0, playerBetAmount: 0, bankerWinAmount: 0 };
+    state.completedSessions = state.completedSessions || [];
+    state.dailyStats = state.dailyStats || defaultDailyStats();
+    state.strategyEnabled = state.strategyEnabled || {};
+    state.strategyRecentResults = state.strategyRecentResults || {};
+    state.strategyProgressionSelect = state.strategyProgressionSelect || {};
+    state.road = state.road || [];
+    state.sessionLog = state.sessionLog || [];
+    state.customStrategies = state.customStrategies || [];
+    state.observedShoes = state.observedShoes || [];
+    state.threeRoadState = state.threeRoadState || { verdictHistory: [], lastVerdictLevel: null, riskLevel: 'normal', warningTypes: [], lastBigEyeDot: null };
+    saveState();
+    renderAll();
+    openSettings('data');
+    alert('✅ 已从浏览器数据库恢复，并重新写入本地与文件（若已启用）。');
+  });
+}
+
+function _lsUsageText() {
+  try {
+    var raw = localStorage.getItem('baccarat_state');
+    if (!raw) return '无本地数据';
+    return '约 ' + (raw.length * 2 / 1024).toFixed(1) + ' KB（上限约 5MB）';
+  } catch(e) { return '不可用'; }
+}
+
 // 最近一次文件保存信息（内存变量，用于设置面板显示保存状态）
 var _lastFileSaveInfo = null;
 
@@ -2454,7 +2596,7 @@ async function setObsBackupDir() {
     }
     await _storeObsDirHandle(dir);
     openSettings('data'); // 刷新设置面板，显示备份目录状态
-    alert('✅ 观察备份目录已设置！\n\n目录: ' + dir.name + '\n\n之后每靴结束保存时，将自动备份JSON到该目录（无需弹窗）。');
+    alert('✅ 备份目录已设置！\n\n目录: ' + dir.name + '\n\n之后每靴结束（观察或实战）都会自动备份JSON到该目录（无需弹窗）。');
   } catch(e) {
     if (e.name !== 'AbortError') {
       console.warn('设置观察备份目录失败:', e);
@@ -2504,6 +2646,24 @@ async function _writeObsBackupToDir() {
   } catch(e) {
     console.warn('观察备份写入目录失败，回退自动下载:', e.message);
     try { exportObservedData(); } catch(e2) {}
+  }
+}
+
+// 实战会话全量备份：复用观察备份目录句柄，每靴结束写入全量状态快照（含 completedSessions）
+async function _writeFullBackupToDir() {
+  try {
+    var dir = await _getObsDirHandle();
+    if (!dir) return; // 未授权备份目录则跳过（localStorage + IndexedDB 已兜底）
+    var perm = await dir.queryPermission({ mode: 'readwrite' });
+    if (perm !== 'granted') perm = await dir.requestPermission({ mode: 'readwrite' });
+    if (perm !== 'granted') return;
+    var stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    var fh = await dir.getFileHandle('backup-full-' + stamp + '.json', { create: true });
+    var w = await fh.createWritable();
+    await w.write(JSON.stringify(state, null, 2));
+    await w.close();
+  } catch (e) {
+    console.warn('全量备份写入失败:', e && e.message ? e.message : e);
   }
 }
 
@@ -2577,7 +2737,7 @@ const STRATEGIES = {
     condition: "庄6补牌输",
     bet: "打闲",
     confidence: "高",
-    note: "点数数据需要手动输入才有效",
+    note: "点数需在上方点选录入才有效",
     category: "point_based",
     signals: ["point_six_supplement"],
     defaultConfidence: "高",
@@ -2597,7 +2757,7 @@ const STRATEGIES = {
     condition: "庄6或大点",
     bet: "按规则方向打",
     confidence: "中",
-    note: "点数数据需要手动输入才有效",
+    note: "点数需在上方点选录入才有效",
     category: "point_based",
     signals: ["point_six_rule"],
     defaultConfidence: "中",
@@ -3235,7 +3395,7 @@ const STRATEGIES = {
     condition: "点数差距≥1.5",
     bet: "打点数强的方向",
     confidence: "中",
-    note: "点数数据需要手动输入才有效",
+    note: "点数需在上方点选录入才有效",
     category: "point_based",
     signals: ["point_strength"],
     defaultConfidence: "中",
@@ -3357,12 +3517,12 @@ const STRATEGIES = {
     name: "📈 追趋势",
     type: "平推",
     typeClass: "t-pos",
-    desc: "数据验证胜率53.7%（p=0.0175），上局出什么就下什么。统计显著的趋势跟踪策略。",
+    desc: "样本内回测命中率53.7%（非未来预期），上局出什么就下什么。",
     rules: ["上一局出庄 → 下庄","上一局出闲 → 下闲","趋势确认率>50%时发出信号","配合庄家天然优势更佳"],
     condition: "趋势确认率>48%",
     bet: "跟随上一局结果",
     confidence: "中",
-    note: "⚠️ 统计显著但样本有限，建议与其他策略配合使用",
+    note: "⚠️ 样本内表现，非预测优势；百家乐每手独立，趋势延续无数学保证",
     category: "trend_follow",
     signals: ["trend_follow"],
     defaultConfidence: "低",
@@ -3646,10 +3806,16 @@ function arbitrate(suggestions, context) {
   for (var i = 0; i < suggestions.length; i++) {
     var s = suggestions[i];
     if (s.action !== 'B' && s.action !== 'P') continue;
+    // 2026-09-03 复审修复(P0-1): 三路验证在 81靴/3710手非和样本上命中率 48.2%(z=-3.79)，
+    // 是唯一经多重比较校正"已定论·无效"的策略(差于随机、差于无脑押任一方向)，却曾是 weight 1.1
+    // 的最高票权来源。自本版本起它只做信号展示与数据采集(观察统计照常记录其真实命中率)，
+    // 不再参与仲裁投票/负追/下注方向决策。依据: output/0024-bps-策略审查-2026-09-03.md
+    if (s.strategy === '三路验证') continue;
     var meta = getStrategyMeta(s.strategy);
     var weight = meta && meta.weight != null ? meta.weight : 1.0;
     var confScore = CONFIDENCE_SCORE[s.confidence] || 2;
     var vote = weight * confScore;
+    var mods = [];
     // === 三路协同加分: 与三路顺势方向一致的策略微加分 ===
     if (context && context.threeRoadResult) {
       var trV = context.threeRoadResult.verdict;
@@ -3657,6 +3823,7 @@ function arbitrate(suggestions, context) {
         var trendDir = context.nr[context.nr.length - 1];
         if (s.action === trendDir) {
           vote *= 1.1;
+          mods.push({ mult: 1.1, label: '三路协同' });
         }
       }
     }
@@ -3665,7 +3832,8 @@ function arbitrate(suggestions, context) {
       confidence: s.confidence,
       weight: weight,
       confScore: confScore,
-      vote: vote
+      vote: vote,
+      mods: mods
     });
   }
 
@@ -3701,9 +3869,11 @@ function arbitrate(suggestions, context) {
           for (var vi3 = 0; vi3 < votesByDir[dir4].length; vi3++) {
             if (votesByDir[dir4][vi3].strategy === '小三打法') {
               votesByDir[dir4][vi3].vote *= 0.5;
+              votesByDir[dir4][vi3].mods.push({ mult: 0.5, label: '互斥·小三减半' });
             }
             if (votesByDir[dir4][vi3].strategy === '王者单跳') {
               votesByDir[dir4][vi3].vote *= 1.3;
+              votesByDir[dir4][vi3].mods.push({ mult: 1.3, label: '互斥·单跳加成' });
             }
           }
         }
@@ -3727,18 +3897,22 @@ function arbitrate(suggestions, context) {
         if (trVerdict.level === 'strong' && isAlign) {
           for (var _twj = 0; _twj < votesByDir[twDir].length; _twj++) {
             votesByDir[twDir][_twj].vote *= 1.2;
+            votesByDir[twDir][_twj].mods.push({ mult: 1.2, label: '三路强顺势' });
           }
         } else if (trVerdict.level === 'strong' && !isAlign) {
           for (var _twj2 = 0; _twj2 < votesByDir[twDir].length; _twj2++) {
             votesByDir[twDir][_twj2].vote *= 0.85;
+            votesByDir[twDir][_twj2].mods.push({ mult: 0.85, label: '三路强逆势' });
           }
         } else if (trVerdict.level === 'weak' && isAlign) {
           for (var _twj3 = 0; _twj3 < votesByDir[twDir].length; _twj3++) {
             votesByDir[twDir][_twj3].vote *= 0.9;
+            votesByDir[twDir][_twj3].mods.push({ mult: 0.9, label: '三路弱顺势' });
           }
         } else if (trVerdict.level === 'weak' && !isAlign) {
           for (var _twj4 = 0; _twj4 < votesByDir[twDir].length; _twj4++) {
             votesByDir[twDir][_twj4].vote *= 1.05;
+            votesByDir[twDir][_twj4].mods.push({ mult: 1.05, label: '三路弱逆势' });
           }
         }
 
@@ -3746,6 +3920,7 @@ function arbitrate(suggestions, context) {
         if (trRiskLevel === 'suspended') {
           for (var _twj5 = 0; _twj5 < votesByDir[twDir].length; _twj5++) {
             votesByDir[twDir][_twj5].vote *= 0.7;
+            votesByDir[twDir][_twj5].mods.push({ mult: 0.7, label: '三路停牌压降' });
           }
         }
       }
@@ -3793,6 +3968,7 @@ function arbitrate(suggestions, context) {
   // 庄天然优势补偿：庄胜率 50.68% vs 闲 49.32%，给庄方向 +5% 权重
   for (var _dc = 0; _dc < dirScores.length; _dc++) {
     if (dirScores[_dc].direction === 'B') {
+      dirScores[_dc].bankerBonus = true;
       dirScores[_dc].totalScore = dirScores[_dc].totalScore * 1.05;
     }
   }
@@ -4335,7 +4511,7 @@ function perceive(road, sessionLog) {
     }
   }
 
-  // --- 1c. 检测追趋势信号（数据验证胜率 53.7%, p=0.0175） ---
+  // --- 1c. 检测追趋势信号（样本内回测命中率 53.7%） ---
   if (nr.length >= 2) {
     var trendDir = nr[nr.length - 1]; // 上局出什么
     var trendConfirm = 0;
@@ -5307,13 +5483,13 @@ function analyze() {
       case 'trend_follow':
         var tfCond = evaluateConditions('追趋势', condCtx);
         if (tfCond.severity === '禁用') break;
-        // 追趋势：上局出什么就下什么，数据验证胜率 53.7%
+        // 追趋势：上局出什么就下什么（样本内回测命中率 53.7%）
         var tfDir = sig.direction;
         var tfConfirmPct = Math.round(sig.confirmRate * 100);
         var tfBaseConf = sig.confirmRate >= 0.55 ? '高' : (sig.confirmRate >= 0.50 ? '中' : '低');
         var tfConf = calculateConfidence('追趋势', tfBaseConf);
         suggestions.push({
-          title: '📈 追趋势（数据验证53.7%）',
+          title: '📈 追趋势（样本内53.7%）',
           desc: '趋势确认率' + tfConfirmPct + '%，上局出' + (tfDir === 'B' ? '庄' : '闲') + ' → 追' + (tfDir === 'B' ? '庄' : '闲'),
           action: tfDir,
           actionLabel: '下注' + (tfDir === 'B' ? '👑庄' : '👤闲'),
@@ -6519,9 +6695,14 @@ function renderSuggestions() {
     const streakBadge = sugWinStreak >= 5
       ? '<span style="font-size:10px;color:#ff6b6b;margin-left:4px;">🔥连赢' + sugWinStreak + '手</span>'
       : '';
+    // 2026-09-03(P0-1): 三路验证在81靴实测命中48.2%(z=-3.79)被多重校正判为无效，已从仲裁剔除——
+    // 该徽标提示其仅作信号展示与数据采集，不参与下注方向决策
+    const advisoryBadge = sug.strategy === '三路验证'
+      ? '<span style="font-size:9px;color:#aaa;border:1px solid #666;border-radius:8px;padding:0 4px;margin-left:4px;" title="三路验证：81靴3710手样本实测命中48.2%(多重校正z=-3.79 已定论·无效)。2026-09-03起仅作辅助展示与数据采集，不参与仲裁投票/下注方向。">辅助·不计票</span>'
+      : '';
 
     card.innerHTML =
-      '<div class="label">' + sug.strategy + ' · ' + sug.type + activeBadge + failureBadge + sampleBadge + streakBadge + rollingBadge +
+      '<div class="label">' + sug.strategy + ' · ' + sug.type + advisoryBadge + activeBadge + failureBadge + sampleBadge + streakBadge + rollingBadge +
       ' <span class="confidence ' + confClass + '">' + sug.confidence + '胜率</span></div>' +
       '<div class="title ' + (sug.type === '胜进' ? 'attack' : (sug.type === '负追' ? 'defense' : 'flat')) + '">' + sug.title + '</div>' +
       '<div class="desc">' + sug.desc + '</div>' +
@@ -6919,12 +7100,24 @@ function renderDecisionTrace() {
     var isWinner = v.direction === trace.arbitration.winner;
     html += '<div class="trace-vote-row' + (isWinner ? ' trace-vote-winner' : '') + '">';
     html += '<span>' + (isWinner ? '🏆 ' : '') + '方向' + (v.direction === 'B' ? '庄' : '闲') + '</span>';
-    html += '<span>得分: <b>' + v.totalScore.toFixed(1) + '</b> (' + v.strategies.length + '策略)</span>';
+    var totalTxt = v.totalScore.toFixed(1);
+    if (v.bankerBonus) {
+      var rawSum = 0;
+      for (var _rs = 0; _rs < v.strategies.length; _rs++) rawSum += v.strategies[_rs].vote;
+      totalTxt += '（明细' + rawSum.toFixed(2) + '×1.05庄优势）';
+    }
+    html += '<span>得分: <b>' + totalTxt + '</b> (' + v.strategies.length + '策略)</span>';
     html += '</div>';
     for (var si = 0; si < v.strategies.length; si++) {
       var st = v.strategies[si];
-      html += '<div style="font-size:10px;color:#666;padding-left:12px;">'
-        + st.strategy + ' (w=' + st.weight.toFixed(1) + ' x c=' + st.confScore + ' = ' + st.vote.toFixed(1) + ')</div>';
+      var lineTxt = st.strategy + ' (w=' + (+st.weight.toFixed(2)) + '×c=' + st.confScore;
+      if (st.mods && st.mods.length > 0) {
+        for (var _mi = 0; _mi < st.mods.length; _mi++) {
+          lineTxt += '×' + (+st.mods[_mi].mult.toFixed(2)) + '(' + st.mods[_mi].label + ')';
+        }
+      }
+      lineTxt += '=' + st.vote.toFixed(2) + ')';
+      html += '<div style="font-size:10px;color:#666;padding-left:12px;">' + lineTxt + '</div>';
     }
   }
   html += '<div style="font-size:10px;color:#888;margin-top:2px;">' + trace.arbitration.reasoning + '</div>';
@@ -8966,11 +9159,26 @@ function analyzePreloadRoad() {
       const act = sug.action;
       if (!act) continue;
       const key = sug.strategy || sug.title || sug.type || ('signal_' + si);
-      if (!results[key]) results[key] = { total: 0, wins: 0, losses: 0, ties: 0 };
-      results[key].total++;
-      if (t === 'T') results[key].ties++;
-      else if (act === t) results[key].wins++;
-      else results[key].losses++;
+      if (!results[key]) {
+        results[key] = { total: 0, wins: 0, losses: 0, ties: 0,
+          bTotal: 0, bWins: 0, bLosses: 0, bTies: 0,
+          pTotal: 0, pWins: 0, pLosses: 0, pTies: 0 };
+      }
+      const rk = results[key];
+      rk.total++;
+      if (t === 'T') {
+        rk.ties++;
+        if (act === 'B') { rk.bTotal++; rk.bTies++; }
+        else if (act === 'P') { rk.pTotal++; rk.pTies++; }
+      } else if (act === t) {
+        rk.wins++;
+        if (act === 'B') { rk.bTotal++; rk.bWins++; }
+        else if (act === 'P') { rk.pTotal++; rk.pWins++; }
+      } else {
+        rk.losses++;
+        if (act === 'B') { rk.bTotal++; rk.bLosses++; }
+        else if (act === 'P') { rk.pTotal++; rk.pLosses++; }
+      }
     }
     state.road.push(t);
   }
@@ -9824,6 +10032,7 @@ function endSession(confirmAction) {
   renderAll();
   // 修复：同步立即写入 localStorage，避免 rAF/setTimeout 延迟导致刷新时保存丢失
   saveState();
+  _writeFullBackupToDir(); // 实战会话全量备份到备份目录（未授权则静默跳过）
   if (confirmAction !== false) {
     alert('✅ 会话已保存！可以查看复盘数据。');
   }
@@ -9832,6 +10041,281 @@ function endSession(confirmAction) {
 // ============================================================
 // 复盘面板
 // ============================================================
+
+// ============================================================
+// R1 真实钱包 EV 审计（2026-09-04）
+// 记真金白银（方向/金额/桌型/抽水/返水），算每手真实损耗与返水抵扣后 EV。
+// 与"系统建议统计"完全独立：系统建议看的是引擎，这里看的是你实际做了什么。
+// ============================================================
+function walletSideLabel(side) {
+  return { B: '庄·5%佣', Bez: '庄·免佣EZ', P: '闲', T: '和', Dragon7: '边注Dragon7', Panda8: '边注Panda8' }[side] || side;
+}
+function walletOutcomeLabel(o, side) {
+  var map = {
+    B: '庄赢', P: '闲赢', T: (side === 'T' ? '和局命中' : '和局(本金退回)'),
+    B7: '庄三张7(免佣返本)', HIT: '命中', MISS: '未中'
+  };
+  return map[o] || o;
+}
+// 单笔结算（净现金流，不含返水）：side B=普通5%佣；Bez=免佣EZ(庄三张7返本)；P=闲；T=和；边注按真实赔付
+function walletSettle(e) {
+  var a = e.amount || 0;
+  switch (e.side) {
+    case 'B':
+      if (e.outcome === 'B') return a * 0.95;   // 普通台庄赢一律 1:0.95
+      if (e.outcome === 'P') return -a;
+      return 0;                                  // 和局退本
+    case 'Bez':
+      if (e.outcome === 'B') return a;           // 免佣庄赢 1:1
+      if (e.outcome === 'B7') return 0;          // 庄三张7 返本(不抽佣)
+      if (e.outcome === 'P') return -a;
+      return 0;
+    case 'P':
+      if (e.outcome === 'P') return a;
+      if (e.outcome === 'B' || e.outcome === 'B7') return -a;
+      return 0;
+    case 'T':
+      return e.outcome === 'T' ? a * (e.payout || 8) : -a;
+    case 'Dragon7':
+      return e.outcome === 'HIT' ? a * (e.payout || 40) : -a;
+    case 'Panda8':
+      return e.outcome === 'HIT' ? a * (e.payout || 25) : -a;
+  }
+  return 0;
+}
+function walletValidate(e) {
+  var a = Number(e.amount);
+  if (!(a > 0)) return { ok: false, msg: '金额需 > 0' };
+  if (e.side === 'B' && e.outcome === 'B7') return { ok: false, msg: '普通佣金台没有"庄三张7返本"：庄三张7赢仍是庄赢(+0.95)，请把结果选为 庄赢' };
+  if ((e.side === 'T') && ['B7','HIT','MISS'].indexOf(e.outcome) >= 0) return { ok: false, msg: '押和请选择：和局命中 / 未中(庄或闲)' };
+  if ((e.side === 'Dragon7' || e.side === 'Panda8') && ['HIT','MISS'].indexOf(e.outcome) < 0) return { ok: false, msg: '边注请选择：命中 / 未中' };
+  if (['B','Bez','P'].indexOf(e.side) >= 0 && ['HIT','MISS'].indexOf(e.outcome) >= 0) return { ok: false, msg: '主注请按牌面结果选择（庄赢/闲赢/和局）' };
+  return { ok: true };
+}
+function walletAdd(entry) {
+  var e = {
+    id: ++state.walletSeq,
+    ts: new Date().toISOString(),
+    side: entry.side, amount: Number(entry.amount), outcome: entry.outcome,
+    payout: (entry.side === 'T' || entry.side === 'Dragon7' || entry.side === 'Panda8') ? (Number(entry.payout) || 0) : null,
+    table: entry.side === 'B' ? 'normal' : (entry.side === 'Bez' ? 'ez' : null),
+    note: (entry.note || '').slice(0, 40)
+  };
+  var v = walletValidate(e);
+  if (!v.ok) return v;
+  e.net = walletSettle(e);
+  state.walletLog.push(e);
+  if (state.walletLog.length > 5000) state.walletLog.shift(); // 防膨胀，保留最近5000手
+  markSaveNeeded();
+  return { ok: true, e: e };
+}
+// 汇总：流水=全部投注额；净现金=Σ结算；返水按模式(flow=流水×率 / loss=净输×率)
+function walletStats() {
+  var s = { count: 0, turnover: 0, netCash: 0, netRebate: 0, buckets: {}, rebateMode: (state.walletSettings || {}).rebateMode || 'flow', rebateRate: (state.walletSettings || {}).rebateRate || 0 };
+  var log = state.walletLog || [];
+  for (var i = 0; i < log.length; i++) {
+    var e = log[i];
+    var a = Number(e.amount) || 0;
+    s.count++; s.turnover += a;
+    var net = (typeof e.net === 'number') ? e.net : walletSettle(e);
+    s.netCash += net;
+    var bk = (e.side === 'B') ? '庄·5%佣' : (e.side === 'Bez') ? '庄·免佣EZ' : (e.side === 'P') ? '闲' : (e.side === 'T') ? '和' : '边注';
+    if (!s.buckets[bk]) s.buckets[bk] = { count: 0, turnover: 0, net: 0 };
+    s.buckets[bk].count++; s.buckets[bk].turnover += a; s.buckets[bk].net += net;
+  }
+  var rate = s.rebateRate / 100;
+  if (s.rebateMode === 'loss') s.netRebate = rate * Math.max(-s.netCash, 0);
+  else s.netRebate = rate * s.turnover;
+  s.netTotal = s.netCash + s.netRebate;
+  s.cashLossRate = s.turnover > 0 ? (-s.netCash / s.turnover) : 0;      // 现金损耗/流水（正数=亏）
+  s.netLossRate = s.turnover > 0 ? (-s.netTotal / s.turnover) : 0;      // 含返水后损耗/流水（可为负=赢）
+  s.needRebateToBreakEven = s.turnover > 0 ? (Math.max(-s.netCash, 0) / s.turnover) : 0; // 现金口径打平所需返水率
+  s.avgNetPerBet = s.count > 0 ? (s.netTotal / s.count) : 0;
+  return s;
+}
+function walletAdvice(s) {
+  var a = [];
+  if (s.count < 20) a.push({ c: '#888', t: '样本不足 ' + s.count + ' 手(<20)：数字仅热身，别据此下结论——先坚持记录，别加注。' });
+  var fmtPct = function(x) { return (x * 100).toFixed(2) + '%'; };
+  if (s.count >= 20 && s.netTotal > 0) {
+    a.push({ c: '#4ecca3', t: '✅ 当前结构下含返水净为正：每手平均 +' + (s.avgNetPerBet >= 0 ? '+' : '') + s.avgNetPerBet.toFixed(2) + ' 元（损耗率 ' + fmtPct(s.cashLossRate) + '，返水' + fmtPct(s.rebateRate / 100) + '覆盖）。纪律照旧：不加注、不转缆。' });
+  } else if (s.count >= 20) {
+    a.push({ c: '#e94560', t: '⚠️ 现金损耗率 ' + fmtPct(s.cashLossRate) + '/手；返水' + fmtPct(s.rebateRate / 100) + '后仍亏 ' + fmtPct(s.netLossRate) + '/手。要打平，返水率需 ≥ ' + fmtPct(s.needRebateToBreakEven) + '，或只打免佣/促销桌、缩小注码。' });
+  }
+  // 最大出血点桶
+  var worst = null;
+  for (var k in s.buckets) {
+    var b = s.buckets[k];
+    if (b.turnover <= 0) continue;
+    var r = -b.net / b.turnover;
+    if (r <= 0.0005) continue;
+    if (!worst || r > worst.r) worst = { k: k, r: r, net: b.net, t: b.turnover, n: b.count };
+  }
+  if (worst && s.count >= 10) a.push({ c: '#ffd93d', t: '🔴 最大出血点：' + worst.k + '（' + worst.n + '手/流水 ' + Math.round(worst.t).toLocaleString() + '，损耗 ' + (worst.r * 100).toFixed(1) + '% ≈ ' + Math.round(-worst.net).toLocaleString() + ' 元）。考虑降注或停这个桌型/打法。' });
+  var sb = s.buckets['边注'];
+  if (sb && sb.net < 0 && s.count >= 5) a.push({ c: '#e94560', t: '🎲 边注累计 -' + Math.abs(Math.round(sb.net)).toLocaleString() + ' 元（' + sb.count + '手）。边注负EV远大于主注，默认不该碰；只在促销高赔付时即查即走。' });
+  if (a.length === 0) a.push({ c: '#888', t: '记录满 20 手后给出行为级诊断。' });
+  return a;
+}
+function walletSyncOutcomeOptions() {
+  var sideSel = document.getElementById('wSide');
+  var outSel = document.getElementById('wOutcome');
+  var payWrap = document.getElementById('wPayoutWrap');
+  var payIn = document.getElementById('wPayout');
+  if (!sideSel || !outSel) return;
+  var side = sideSel.value;
+  var opts = [];
+  if (side === 'B' || side === 'P') opts = [['B', '庄赢'], ['P', '闲赢'], ['T', '和局(本金退回)']];
+  else if (side === 'Bez') opts = [['B', '庄赢'], ['B7', '庄三张7赢(免佣返本)'], ['P', '闲赢'], ['T', '和局(本金退回)']];
+  else if (side === 'T') opts = [['T', '和局命中'], ['B', '未中(庄/闲)']];
+  else if (side === 'Dragon7') opts = [['HIT', '命中 (庄三张7)'], ['MISS', '未中']];
+  else if (side === 'Panda8') opts = [['HIT', '命中 (闲三张8)'], ['MISS', '未中']];
+  var defPayout = { T: 8, Dragon7: 40, Panda8: 25 }[side];
+  if (defPayout !== undefined) { payWrap.style.display = ''; payIn.value = defPayout; }
+  else payWrap.style.display = 'none';
+  outSel.innerHTML = '';
+  for (var i = 0; i < opts.length; i++) {
+    var o = document.createElement('option');
+    o.value = opts[i][0]; o.textContent = opts[i][1];
+    outSel.appendChild(o);
+  }
+}
+function walletRecord() {
+  var g = function(id) { var el = document.getElementById(id); return el ? el.value : ''; };
+  var entry = { side: g('wSide'), amount: g('wAmount'), outcome: g('wOutcome'), payout: g('wPayout'), note: g('wNote') };
+  var r = walletAdd(entry);
+  if (!r.ok) { alert(r.msg); return; }
+  var amt = document.getElementById('wAmount'); if (amt) amt.value = '';
+  var nt = document.getElementById('wNote'); if (nt) nt.value = '';
+  renderWalletZones();
+}
+function walletDeleteRow(id) {
+  state.walletLog = (state.walletLog || []).filter(function(x) { return x.id !== id; });
+  markSaveNeeded(); renderWalletZones();
+}
+function walletUndoLast() {
+  if (!state.walletLog || state.walletLog.length === 0) { alert('没有可撤销的记录'); return; }
+  state.walletLog.pop(); markSaveNeeded(); renderWalletZones();
+}
+function walletClearAll() {
+  if (!state.walletLog || state.walletLog.length === 0) return;
+  if (!confirm('清空全部 ' + state.walletLog.length + ' 条钱包记录？\n（不影响路单/复盘/观察数据）')) return;
+  state.walletLog = []; markSaveNeeded(); renderWalletZones();
+}
+function walletSaveSettings() {
+  var mode = document.querySelector('input[name=wRebateMode]:checked');
+  var rateEl = document.getElementById('wRebateRate');
+  state.walletSettings.rebateMode = mode ? mode.value : 'flow';
+  var r = parseFloat(rateEl ? rateEl.value : '0');
+  state.walletSettings.rebateRate = (!isNaN(r) && r >= 0) ? r : 0;
+  markSaveNeeded(); renderWalletZones();
+}
+function walletFmt(n) {
+  var v = Math.round(n * 100) / 100;
+  return (v >= 0 ? '+' : '') + v.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+}
+function renderWalletZones() {
+  var s = walletStats();
+  var rate = s.rebateRate;
+  var modeTxt = s.rebateMode === 'loss' ? '按净输' : '按流水';
+  var z = document.getElementById('walletStatsZone');
+  if (z) {
+    var html = '<div style="font-size:10px;color:#666;margin-bottom:6px;">返水口径: ' + modeTxt + ' × ' + rate.toFixed(2) + '%（' + (state.walletSettings && state.walletSettings.rebateMode !== 'loss' ? '全部投注流水计入' : '仅净输额计入') + '）</div>';
+    html += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;">';
+    var cards = [
+      ['手数', s.count.toLocaleString(), '#e0e0e0'],
+      ['总流水', s.turnover.toLocaleString(), '#e0e0e0'],
+      ['现金盈亏', walletFmt(s.netCash), s.netCash >= 0 ? '#4ecca3' : '#e94560'],
+      ['返水应得', walletFmt(s.netRebate), '#ffd93d'],
+      ['净损益(含返水)', walletFmt(s.netTotal), s.netTotal >= 0 ? '#4ecca3' : '#e94560'],
+      ['现金损耗/流水', (s.cashLossRate * 100).toFixed(2) + '%', '#e94560'],
+      ['含返水后损耗/流水', ((s.netLossRate * 100)).toFixed(2) + '%', s.netLossRate <= 0 ? '#4ecca3' : '#ffd93d'],
+      ['每手平均净额', walletFmt(s.avgNetBet), s.avgNetBet >= 0 ? '#4ecca3' : '#e94560']
+    ];
+    for (var i = 0; i < cards.length; i++) {
+      html += '<div style="background:rgba(255,255,255,0.04);border-radius:6px;padding:6px 8px;text-align:center;"><div style="font-size:10px;color:#888;">' + cards[i][0] + '</div><div style="font-size:13px;font-weight:bold;color:' + cards[i][2] + ';margin-top:2px;">' + cards[i][1] + '</div></div>';
+    }
+    html += '</div>';
+    // 分桶明细
+    var bkNames = ['庄·5%佣', '庄·免佣EZ', '闲', '和', '边注'];
+    html += '<div style="margin-top:8px;font-size:10px;color:#888;">分桶（桌型/注类）:</div>';
+    var anyBk = false;
+    for (var b = 0; b < bkNames.length; b++) {
+      var bb = s.buckets[bkNames[b]];
+      if (!bb || bb.count === 0) continue;
+      anyBk = true;
+      var r2 = bb.turnover > 0 ? (-bb.net / bb.turnover) : 0;
+      html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 4px;border-bottom:1px solid rgba(255,255,255,0.04);"><span style="color:#aaa;">' + bkNames[b] + ' · ' + bb.count + '手 · 流水 ' + bb.turnover.toLocaleString() + '</span><span style="color:' + (bb.net >= 0 ? '#4ecca3' : '#e94560') + ';">' + walletFmt(bb.net) + (r2 > 0.0005 ? ' <span style="color:#e94560;font-size:10px;">(损耗' + (r2 * 100).toFixed(1) + '%)</span>' : '') + '</span></div>';
+    }
+    if (!anyBk) html += '<div style="font-size:11px;color:#555;padding:4px 0;">暂无记录</div>';
+    z.innerHTML = html;
+  }
+  // 建议
+  var az = document.getElementById('walletAdviceZone');
+  if (az) {
+    var adv = walletAdvice(s);
+    var ah = '';
+    for (var d = 0; d < adv.length; d++) ah += '<div style="font-size:12px;line-height:1.5;padding:5px 8px;margin-top:4px;border-radius:6px;background:rgba(255,255,255,0.03);color:' + adv[d].c + ';">' + adv[d].t + '</div>';
+    az.innerHTML = ah;
+  }
+  // 历史
+  var hz = document.getElementById('walletHistoryZone');
+  if (hz) {
+    var log = state.walletLog || [];
+    var start = Math.max(0, log.length - 20);
+    var hh = '';
+    if (log.length === 0) hh = '<div style="font-size:11px;color:#555;text-align:center;padding:8px 0;">还没有记录。开始记第一手真金白银：方向 → 金额 → 牌面结果 → 记一手。</div>';
+    for (var q = log.length - 1; q >= start; q--) {
+      var e2 = log[q];
+      var ts = new Date(e2.ts);
+      var timeTxt = (ts.getMonth() + 1) + '/' + ts.getDate() + ' ' + ('0' + ts.getHours()).slice(-2) + ':' + ('0' + ts.getMinutes()).slice(-2);
+      hh += '<div style="display:flex;align-items:center;gap:6px;font-size:11px;padding:3px 4px;border-bottom:1px solid rgba(255,255,255,0.04);">';
+      hh += '<span style="color:#666;min-width:66px;">' + timeTxt + '</span>';
+      hh += '<span style="color:' + (e2.net >= 0 ? '#4ecca3' : '#e94560') + ';font-weight:bold;min-width:84px;">' + walletSideLabel(e2.side) + '</span>';
+      hh += '<span style="color:#aaa;min-width:52px;">' + (Number(e2.amount) || 0).toLocaleString() + '</span>';
+      hh += '<span style="color:#888;min-width:96px;">' + walletOutcomeLabel(e2.outcome, e2.side) + '</span>';
+      hh += '<span style="flex:1;color:#666;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (e2.note || '') + '</span>';
+      hh += '<span style="color:' + (e2.net >= 0 ? '#4ecca3' : '#e94560') + ';font-weight:bold;min-width:72px;text-align:right;">' + walletFmt(e2.net) + '</span>';
+      hh += '<button onclick="walletDeleteRow(' + e2.id + ')" style="background:none;border:none;color:#666;cursor:pointer;font-size:11px;" title="删除该条">✕</button>';
+      hh += '</div>';
+    }
+    if (log.length > 20) hh += '<div style="font-size:10px;color:#555;text-align:center;padding:3px;">仅显示最近 20 条（共 ' + log.length + ' 条，统计含全部）</div>';
+    hz.innerHTML = hh;
+  }
+}
+function openWallet() {
+  const modal = document.getElementById('modalOverlay');
+  document.getElementById('modalTitle').textContent = '💼 真实钱包 EV 审计';
+  var html = '';
+  html += '<div style="margin-bottom:8px;padding:8px 10px;background:rgba(255,217,61,0.07);border-radius:8px;font-size:11px;color:#c9b45a;line-height:1.6;">记你<b>真实下注</b>的钱（方向/金额/桌型/结果），算每手真实损耗、返水抵扣后 EV 与最大出血点。它与系统建议统计完全独立——系统命中率是引擎的事，这里是你钱包的事。主注默认口径：庄 5% 佣(1:0.95)、免佣EZ(庄三张7返本)、闲 1:1、和与边注按你输入的真实赔付。</div>';
+  // 录入
+  html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:rgba(78,204,163,0.06);border-radius:8px;padding:8px;margin-bottom:8px;">';
+  html += '<select id="wSide" onchange="walletSyncOutcomeOptions()" style="background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#e0e0e0;font-size:12px;padding:4px 6px;">';
+  html += '<option value="B">庄·5%佣</option><option value="Bez">庄·免佣EZ</option><option value="P">闲</option><option value="T">和(自定义赔率)</option><option value="Dragon7">边注 Dragon7(40)</option><option value="Panda8">边注 Panda8(25)</option></select>';
+  html += '<input id="wAmount" type="number" min="1" placeholder="下注金额" style="width:96px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#4ecca3;font-size:12px;padding:4px 6px;">';
+  html += '<span id="wPayoutWrap" style="display:none;font-size:11px;color:#888;">净赔 <input id="wPayout" type="number" min="1" step="0.5" style="width:56px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#ffd93d;font-size:12px;padding:4px 6px;"></span>';
+  html += '<select id="wOutcome" style="background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#e0e0e0;font-size:12px;padding:4px 6px;"></select>';
+  html += '<input id="wNote" placeholder="备注(可选)" maxlength="40" style="width:110px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#aaa;font-size:12px;padding:4px 6px;">';
+  html += '<button class="btn btn-sm" style="background:#4ecca3;color:#082032;font-weight:bold;" onclick="walletRecord()">✅ 记一手</button>';
+  html += '<button class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="walletUndoLast()" title="撤销最后一笔">↩ 撤销</button>';
+  html += '<button class="btn btn-sm" style="background:rgba(233,69,96,0.15);color:#e94560;" onclick="walletClearAll()">🗑 清空</button>';
+  html += '</div>';
+  // 设置行
+  html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px;color:#888;padding:2px 2px 8px;">返水: ';
+  html += '<label style="cursor:pointer;"><input type="radio" name="wRebateMode" value="flow"' + (state.walletSettings.rebateMode !== 'loss' ? ' checked' : '') + '> 按流水</label>';
+  html += '<label style="cursor:pointer;"><input type="radio" name="wRebateMode" value="loss"' + (state.walletSettings.rebateMode === 'loss' ? ' checked' : '') + '> 按净输</label>';
+  html += '<input id="wRebateRate" type="number" min="0" max="50" step="0.05" value="' + ((state.walletSettings.rebateRate || 0).toFixed(2)) + '" style="width:70px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#ffd93d;font-size:12px;padding:3px 6px;"> %';
+  html += '<button class="btn btn-sm" style="background:#533483;color:#fff;" onclick="walletSaveSettings()">应用</button>';
+  html += '<span style="color:#666;">输入你的真实返水/洗码率。按流水：应得=流水×率；按净输：应得=净输×率（亏损返还类）。</span></div>';
+  html += '<div id="walletStatsZone" style="background:rgba(255,255,255,0.03);border-radius:8px;padding:8px;"></div>';
+  html += '<div id="walletAdviceZone" style="margin-top:6px;"></div>';
+  html += '<div style="margin-top:10px;font-size:12px;font-weight:bold;color:#aaa;border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;">📜 最近记录</div>';
+  html += '<div id="walletHistoryZone" style="max-height:220px;overflow-y:auto;margin-top:4px;"></div>';
+  document.getElementById('modalBody').innerHTML = html;
+  modal.classList.add('show');
+  walletSyncOutcomeOptions();
+  renderWalletZones();
+}
 
 function openReview() {
   const modal = document.getElementById('modalOverlay');
@@ -10386,7 +10870,7 @@ function openReview() {
       var sortedStrats = obsStats.strategies.slice().sort(function(a, b) { return b.hitRate - a.hitRate; });
       html += '<div style="max-height:180px;overflow-y:auto;">';
       html += '<div style="display:grid;grid-template-columns:2.1fr 0.9fr 0.9fr 1fr 1fr 0.9fr 1.1fr 1.3fr;gap:2px;padding:3px 6px;font-size:10px;color:#888;border-bottom:1px solid rgba(255,255,255,0.1);font-weight:bold;">';
-      html += '<div>策略</div><div style="text-align:center;">次数</div><div style="text-align:center;">命中</div><div style="text-align:center;">命中率</div><div style="text-align:center;">显著性</div><div style="text-align:center;">趋势</div><div style="text-align:center;" title="频率=每靴平均触发次数。高频(≥5%手)值得采；中频(2~5%)可采；低频/极低频(<2%)采集成本高，基本不值得">频率</div><div style="text-align:center;" title="结论=以押庄盈亏线51.28%为基准，经37策略多重比较校正(α=0.05/37)。已定论=可下结论；观察·+N=还需N手非和样本才能定论；≈随机=偏离太近基本等同随机">结论</div></div>';
+      html += '<div>策略</div><div style="text-align:center;">次数</div><div style="text-align:center;">命中</div><div style="text-align:center;">命中率</div><div style="text-align:center;">显著性</div><div style="text-align:center;">趋势</div><div style="text-align:center;" title="频率=每靴平均触发次数。高频(≥5%手)值得采；中频(2~5%)可采；低频/极低频(<2%)采集成本高，基本不值得">频率</div><div style="text-align:center;" title="结论=按策略主押侧盈亏线判定(押庄51.28%含5%佣金/押闲50%无佣金)，经37策略多重比较校正(α=0.05/37,z=3.2)。已定论=可下结论；观察·+N=还需N手非和样本；≈随机=等同随机。悬停策略名可看庄/闲向明细">结论</div></div>';
       // 基准对照行（傻瓜基线，供候选策略对比）
       var obsBase = computeObsBaselines();
       var baseList = [obsBase.follow, obsBase.banker, obsBase.player];
@@ -10410,6 +10894,22 @@ function openReview() {
         var oClr = os.hitRate >= 55 ? '#4ecca3' : (os.hitRate >= 50 ? '#ffd93d' : '#e94560');
         var barW = Math.min(100, Math.round(os.hitRate));
         var oBar = '<div style="height:3px;background:' + oClr + ';width:' + barW + '%;border-radius:2px;min-width:2px;"></div>';
+        // 2026-09-03: 庄/闲向命中明细 + 高危缆标注（马丁缆的单手命中率 ≠ 含倍投链的账户结果）
+        var oMeta = (typeof getStrategyMeta === 'function') ? getStrategyMeta(os.strategy) : null;
+        var oRiskBadge = '';
+        if (oMeta && oMeta.betType === 'martingale') {
+          oRiskBadge = ' <span style="font-size:9px;color:#ff6b6b;border:1px solid #ff6b6b;border-radius:8px;padding:0 3px;" title="注册为马丁倍投缆：此命中率仅为单手下注命中率，不含倍投链的爆仓风险，勿与平注策略同口径比较">⚠️马丁缆</span>';
+        }
+        var bNN = os.bNonTieRounds || 0, pNN = os.pNonTieRounds || 0;
+        var sideTip = '';
+        if ((os.bTotal || 0) + (os.pTotal || 0) > 0) {
+          sideTip = '（主押' + (os.mainSide === 'B' ? '庄' : '闲') + '）';
+          if (os.bTotal > 0) sideTip += '庄向' + os.bTotal + '手·' + (bNN > 0 ? os.bHitRate.toFixed(1) + '%(线51.28)' : '均和局');
+          if (os.pTotal > 0) sideTip += '｜闲向' + os.pTotal + '手·' + (pNN > 0 ? os.pHitRate.toFixed(1) + '%(线50.0)' : '均和局');
+          sideTip += '；单侧命中率显著偏离自身盈亏线时，总命中率会被另一侧掩盖';
+        } else {
+          sideTip = '（无方向记录：旧数据未含押向，可用下方「🔁 重放补Side」一键重算）';
+        }
         // 卡方显著性检验：样本>=5才可信，显著=策略表现非随机
         var sigHtml = '<span style="color:#888;" title="样本不足（<5次）检验不可靠">⚠️</span>';
         if (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer && os.nonTieRounds >= 5) {
@@ -10421,10 +10921,10 @@ function openReview() {
           }
         }
         html += '<div style="display:grid;grid-template-columns:2.1fr 0.9fr 0.9fr 1fr 1fr 0.9fr 1.1fr 1.3fr;gap:2px;padding:2px 6px;font-size:11px;border-bottom:1px solid rgba(255,255,255,0.04);">';
-        html += '<div style="color:#e0e0e0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + os.strategy + '">' + os.strategy + '</div>';
+        html += '<div style="color:#e0e0e0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + os.strategy + sideTip + '">' + os.strategy + oRiskBadge + '</div>';
         html += '<div style="text-align:center;color:#888;">' + os.total + '</div>';
         html += '<div style="text-align:center;color:#888;">' + os.wins + '</div>';
-        html += '<div style="text-align:center;color:' + oClr + ';font-weight:bold;">' + os.hitRate.toFixed(1) + '%</div>';
+        html += '<div style="text-align:center;color:' + oClr + ';font-weight:bold;" title="' + os.strategy + sideTip + '">' + os.hitRate.toFixed(1) + '%</div>';
         html += '<div style="text-align:center;">' + sigHtml + '</div>';
         html += '<div style="display:flex;align-items:center;">' + oBar + '</div>';
         var oFreq = getObsStrategyFrequency(os, obsStats.totalShoes);
@@ -10435,7 +10935,17 @@ function openReview() {
       }
       html += '</div>';
       // 显著性说明
-      html += '<div style="margin-top:4px;font-size:10px;color:#666;">📊 显著性=卡方检验(p<0.05)，样本≥5才可靠。结论栏以押庄盈亏线51.28%为基准、经37策略多重比较校正：<span style="color:#e94560;">已定论·无效</span>=确证无优势可停用；<span style="color:#ffd93d;">观察·+N</span>=还需N手非和样本才能定论；<span style="color:#888;">≈随机</span>=偏离太近基本等同随机。悬停查看详情。</div>';
+      html += '<div style="margin-top:4px;font-size:10px;color:#666;">📊 显著性=卡方检验(p<0.05)，样本≥5才可靠。结论栏自2026-09-03起<b>按策略主押侧盈亏线</b>判定：押庄 51.28%(含5%佣金)/押闲 50%(无佣金)，经37策略多重比较校正(z=3.2)：<span style="color:#e94560;">已定论·无效</span>=确证无优势可停用；<span style="color:#ffd93d;">观察·+N</span>=还需N手非和样本；<span style="color:#888;">≈随机</span>=等同随机。旧数据未含押向时暂按押庄线近似并提示。⚠️马丁缆/负追缆的命中率仅为单手下注命中率，不含缆链爆仓风险。</div>';
+      if (obsShoes.length > 0) {
+        var needRebuild = obsShoes.some(function(sh) {
+          var al = sh.analysis || [];
+          for (var _ai = 0; _ai < al.length; _ai++) { if (al[_ai].bTotal === undefined) return true; }
+          return false;
+        });
+        if (needRebuild) {
+          html += '<div style="margin-top:6px;padding:5px 8px;background:rgba(255,211,61,0.08);border-radius:6px;font-size:11px;color:#ffd93d;">🕓 部分靴数据采集于方向(Side)统计上线前，缺少押庄/押闲口径。<button class="btn btn-sm" style="background:#533483;color:#fff;font-size:10px;padding:2px 8px;" onclick="rebuildObservedSideData()" title="用当前引擎对全部观察靴逐手重放，补齐每策略的庄/闲向统计(只读计算，覆盖每靴的analysis字段，不改变路单数据；约需1-3分钟)">🔁 重放补 Side 数据</button></div>';
+        }
+      }
     } else {
       html += '<div style="font-size:11px;color:#888;">暂无策略统计数据，继续录入更多手数以生成数据</div>';
     }
@@ -11134,7 +11644,7 @@ function openSettings(presetTab) {
 
   // --- 内建策略启停 ---
   html += '<div style="font-size:12px;font-weight:bold;color:#4ecca3;margin-bottom:4px;">📋 策略启停管理</div>';
-  html += '<div style="font-size:10px;color:#888;margin-bottom:6px;">关闭的策略将不再出现在推荐中，适合发现某策略已失效时手动关闭。<span style="color:#ffd93d;">📝 标注"需手动输入点数"的策略需要在每手牌录入庄闲点数才能触发。</span></div>';
+  html += '<div style="font-size:10px;color:#888;margin-bottom:6px;">关闭的策略将不再出现在推荐中，适合发现某策略已失效时手动关闭。<span style="color:#ffd93d;">📝 标注"需点选录入点数"的策略需要在每手牌点选庄闲点数才能触发。</span></div>';
   html += '<div style="max-height:180px;overflow-y:auto;margin-bottom:8px;">';
   // 列出所有内建策略
   const builtinKeys = Object.keys(STRATEGIES);
@@ -11156,7 +11666,7 @@ function openSettings(presetTab) {
     var sRolling = getRollingWR(stName);
     var sNote = '';
     if (stName.indexOf('点数优势') >= 0 || stName.indexOf('6点规则') >= 0 || stName.indexOf('6点庄补死') >= 0) {
-      sNote = ' <span style="font-size:9px;color:#ffd93d;">📝需手动输入点数</span>';
+      sNote = ' <span style="font-size:9px;color:#ffd93d;">📝需点选录入点数</span>';
     }
     var rightHtml = sNote;
     if (sRolling !== null) {
@@ -11353,6 +11863,15 @@ function openSettings(presetTab) {
   } else {
     html += '<span style="color:#888;">⚠️ 您的浏览器不支持本地文件存储<br><span style="font-size:10px;color:#666;">请使用 Chrome/Edge，并定期导出备份</span></span>';
   }
+  html += '</div>';
+  // 数据兜底（浏览器 IndexedDB 镜像）状态与恢复
+  html += '<div style="margin-top:10px;padding:8px;background:rgba(78,204,163,0.05);border:1px solid rgba(78,204,163,0.18);border-radius:4px;font-size:11px;line-height:1.6;">';
+  html += '<span style="font-size:11px;font-weight:bold;color:#7fd4b5;">🛡 数据兜底（浏览器数据库镜像）</span>';
+  html += '<div style="font-size:10px;color:#888;margin-top:2px;">每次保存时自动在浏览器 IndexedDB 镜像一份全量数据（容量远超 localStorage，清缓存后仍可恢复）。';
+  html += '<br>localStorage 占用: ' + _lsUsageText() + '</div>';
+  html += '<div style="margin-top:4px;">';
+  html += '<button class="btn btn-sm" style="background:#0f3a1e;color:#4ecca3;border:1px solid #4ecca3;" onclick="recoverFromIdb()">🔄 从浏览器数据库恢复</button>';
+  html += '</div>';
   html += '</div>';
   html += '</div>'; // end tabData
 

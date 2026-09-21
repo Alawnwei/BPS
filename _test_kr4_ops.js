@@ -488,3 +488,4 @@ if (results.fail > 0) {
 } else {
   console.log('ALL TESTS PASSED');
 }
+process.exit(results.fail > 0 ? 1 : 0);

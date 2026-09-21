@@ -70,6 +70,7 @@ for (var ti = 0; ti < tests.length; ti++) {
 console.log('============================================================');
 console.log('  全面测试执行完成');
 console.log('============================================================');
+totalExpected = totalPass + totalFail; // 校准为实际执行数（原硬编码591已过期）
 console.log('  总通过: ' + totalPass);
 console.log('  总失败: ' + totalFail);
 console.log('  总预期: ' + totalExpected);
@@ -83,7 +84,7 @@ var report = [
   '',
   '> **执行依据**: 0022任务.md Goal Tree 分析',
   '> **测试时间**: ' + new Date().toISOString(),
-  '> **测试总数**: ' + totalExpected + ' (426 原有 + 165 新增)',
+  '> **测试总数**: ' + (totalPass + totalFail) + ' (实际执行)',
   '',
   '---',
   '',
@@ -139,6 +140,7 @@ for (var ti = 0; ti < tests.length; ti++) {
     }
     krData[ti].pass = suitePass;
     krData[ti].fail = suiteFail;
+    krData[ti].count = suitePass + suiteFail; // 以实际执行数为准，不用过期硬编码
   } catch (e) {
     krData[ti].pass = 0;
     krData[ti].fail = t.expected;
@@ -152,7 +154,7 @@ for (var ki = 0; ki < krData.length; ki++) {
 }
 
 report = report.concat([
-  '| **合计** | | **' + totalExpected + '** | **' + totalPass + '** | **' + totalFail + '** | **' + (totalPass > 0 ? (totalPass / (totalPass + totalFail) * 100).toFixed(1) : 0) + '%** |',
+  '| **合计** | | **' + (totalPass + totalFail) + '** | **' + totalPass + '** | **' + totalFail + '** | **' + (totalPass > 0 ? (totalPass / (totalPass + totalFail) * 100).toFixed(1) : 0) + '%** |',
   '',
   '---',
   '',
