@@ -1388,24 +1388,27 @@ test('20.1 getRollingWR 无数据返回null', function() {
   assertEquals(result, null);
 });
 
-test('20.2 getRollingWR 数据不足(<15)返回null', function() {
+test('20.2 getRollingWR 数据不足(<30)返回null', function() {
   resetAll();
   state.strategyRecentResults['追趋势'] = [1, 0, 1, 1, 0, 1, 0, 1, 1, 0]; // 10个数据
   var result = getRollingWR('追趋势');
   assertEquals(result, null);
+  // 15 个全赢也不足 30，同样返回 null（避免小样本噪声触发衰退降级）
+  state.strategyRecentResults['追趋势'] = [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1];
+  assertEquals(getRollingWR('追趋势'), null);
 });
 
 test('20.3 getRollingWR 正常计算胜率', function() {
   resetAll();
-  state.strategyRecentResults['追趋势'] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]; // 15个全赢
+  state.strategyRecentResults['追趋势'] = [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]; // 30个全赢
   var result = getRollingWR('追趋势');
   assertEquals(result, 1.0);
 });
 
 test('20.4 getRollingWR 部分胜负计算正确', function() {
   resetAll();
-  // 20个数据：12赢8输 = 60%
-  var results = [1,1,1,1,1,1,1,1,1,1,1,1, 0,0,0,0,0,0,0,0];
+  // 30个数据：18赢12输 = 60%
+  var results = [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, 0,0,0,0,0,0,0,0,0,0,0,0];
   state.strategyRecentResults['追趋势'] = results;
   var wr = getRollingWR('追趋势');
   assert(Math.abs(wr - 0.6) < 0.01, 'win rate should be approximately 0.6');
@@ -1413,9 +1416,18 @@ test('20.4 getRollingWR 部分胜负计算正确', function() {
 
 test('20.5 getRollingWR 全输返回0', function() {
   resetAll();
-  state.strategyRecentResults['追趋势'] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+  state.strategyRecentResults['追趋势'] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
   var result = getRollingWR('追趋势');
   assertEquals(result, 0);
+});
+
+test('20.6 getRollingWR 只看最近30次', function() {
+  resetAll();
+  // 40 个数据：前 10 个全输，后 30 个全赢 → 只看最近 30 次应为 100%
+  var results = [0,0,0,0,0,0,0,0,0,0];
+  for (var i = 0; i < 30; i++) results.push(1);
+  state.strategyRecentResults['追趋势'] = results;
+  assertEquals(getRollingWR('追趋势'), 1.0);
 });
 
 // ============================================================

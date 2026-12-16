@@ -996,7 +996,8 @@ var StatsAnalyzer = (function() {
     function calculateConfidenceInterval(successes, total, confidence) {
         if (total === 0) return { lower: 0, upper: 1 };
         var alpha = 1 - confidence;
-        var z = alpha < 0.01 ? 2.576 : (alpha < 0.05 ? 1.96 : 1.645);
+        // 修正：原实现用 alpha<0.05 判断，0.95 置信度（alpha≈0.05）会误取 1.645（90% z 值）；加容差并改为 <=
+        var z = alpha <= 0.01 + 1e-9 ? 2.576 : (alpha <= 0.05 + 1e-9 ? 1.96 : 1.645);
         var n = total;
         var p = successes / n;
         var denominator = 1 + z*z/n;
@@ -1199,12 +1200,41 @@ var StatsAnalyzer = (function() {
         return report;
     }
 
+    // ===== 精确二项检验（双侧，H0: 命中率 = p0）=====
+    // 小样本比卡方近似更准确；用于策略排行、推荐卡片与复盘表格的显著性判定
+    function lgammaJS(x) {
+        var cof = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+        var y = x, tmp = x + 5.5;
+        tmp -= (x + 0.5) * Math.log(tmp);
+        var ser = 1.000000000190015;
+        for (var j = 0; j < 6; j++) { y += 1; ser += cof[j] / y; }
+        return -tmp + Math.log(2.5066282746310005 * ser / x);
+    }
+
+    function binomLogPmf(k, n, p) {
+        return lgammaJS(n + 1) - lgammaJS(k + 1) - lgammaJS(n - k + 1) + k * Math.log(p) + (n - k) * Math.log(1 - p);
+    }
+
+    function exactBinomialTest(k, n, p0) {
+        if (!n || n <= 0) return 1.0;
+        if (p0 === undefined) p0 = 0.5;
+        if (p0 <= 0 || p0 >= 1) return 1.0;
+        var d = binomLogPmf(k, n, p0);
+        var tot = 0;
+        for (var i = 0; i <= n; i++) {
+            var lp = binomLogPmf(i, n, p0);
+            if (lp <= d + 1e-7) tot += Math.exp(lp);
+        }
+        return Math.min(1, tot);
+    }
+
     return {
         chiSquareTest: chiSquareTest,
         batchTest: batchTest,
         compareStrategies: compareStrategies,
         generateStrategyReport: generateStrategyReport,
         calculateConfidenceInterval: calculateConfidenceInterval,
+        exactBinomialTest: exactBinomialTest,
         MIN_SAMPLE_SIZE: MIN_SAMPLE_SIZE,
         CHI2_THRESHOLDS: CHI2_THRESHOLDS
     };
@@ -1424,6 +1454,7 @@ let state = {};
 const MAX_SESSION_LOG = 5000;        // 单条 session 最多 5000 条记录（支持长时间连续使用）
 const MAX_COMPLETED_SESSIONS = 100;  // 历史 session 最多 100 条（保留更多历史）
 const MAX_RECENT_RESULTS = 500;      // 每个策略最近结果最多 500 条（更准确的统计）
+const ROLLING_WINDOW = 30;           // 滚动胜率窗口：只看近 30 手；样本 < 30 手时 getRollingWR 返回 null，不触发降级（15 手标准误约 ±13%，噪声太大）
 
 // 安全地向数组添加元素，超过上限时移除最旧的元素
 function safePush(arr, item, maxSize) {
@@ -1492,8 +1523,9 @@ function initState() {
     state.lockUntil = state.lockUntil || null;
     state.coolDownUntil = state.coolDownUntil || null;
     state.sessionStats = state.sessionStats || {
-      roundsPlayed: 0, roundsWon: 0, roundsLost: 0, roundsTied: 0, profitLoss: 0, strategyStats: {}, turnover: 0, bankerBetAmount: 0, playerBetAmount: 0, bankerWinAmount: 0
+      roundsPlayed: 0, roundsWon: 0, roundsLost: 0, roundsTied: 0, roundsNoBet: 0, profitLoss: 0, strategyStats: {}, turnover: 0, bankerBetAmount: 0, playerBetAmount: 0, bankerWinAmount: 0
     };
+    if (state.sessionStats.roundsNoBet == null) state.sessionStats.roundsNoBet = 0; // 兼容旧存档：无推荐/观望手数
     state.alertsCleared = state.alertsCleared || false;
     state.sessionStart = Date.now(); // 重新加载时重置计时起点，避免过期sessionStart导致误锁
     state.strategyRecentResults = state.strategyRecentResults || {};
@@ -4243,7 +4275,7 @@ function calculateConfidenceDetailed(strategyName, baseConf, options) {
   var rollingWR = getRollingWR(strategyName);
   if (rollingWR !== null) {
     var rollConf = conf;
-    var rollSampleSize = (state.strategyRecentResults[strategyName] || []).length;
+    var rollSampleSize = Math.min((state.strategyRecentResults[strategyName] || []).length, ROLLING_WINDOW);
     // 降级
     if (rollingWR <= 0.30) rollConf = minConf(conf, '极低');
     else if (rollingWR <= 0.40) rollConf = minConf(conf, '低');
@@ -4656,7 +4688,7 @@ function perceive(road, sessionLog) {
   }
 
   // --- 9. 检测小梯形打法 ---
-  if (nr.length >= 3 && state.strategyFailures['三一式打法'] === 0 && !has33 && !hasDoubleDragon && !hasGoldenFinger) {
+  if (nr.length >= 3 && (state.strategyFailures['三一式打法'] || 0) === 0 && !has33 && !hasDoubleDragon && !hasGoldenFinger) {
     const a = nr[nr.length - 3], b = nr[nr.length - 2], c = nr[nr.length - 1];
     if (a !== b && b === c && (nr.length < 4 || nr[nr.length - 4] !== a)) {
       signals.push({ type: 'little_trapezoid', first: a, pair: b, mode: 'one_room_two_halls' });
@@ -6683,12 +6715,12 @@ function renderSuggestions() {
       : (sugTotalUses === 0
         ? '<span style="font-size:10px;color:#555;margin-left:4px;" title="尚无统计数据">📋 无数据</span>'
         : '');
-    // 滚动胜率衰退标识
+    // 滚动胜率衰退标识（近 ROLLING_WINDOW 次；样本不足时为 null，不显示）
     const sugRolling = getRollingWR(sug.strategy);
     const rollingBadge = (sugRolling !== null && sugRolling < 0.5)
-      ? '<span style="font-size:10px;color:#e94560;margin-left:4px;">🔻近' + state.strategyRecentResults[sug.strategy].length + '次' + (sugRolling * 100).toFixed(0) + '%</span>'
+      ? '<span style="font-size:10px;color:#e94560;margin-left:4px;">🔻近' + ROLLING_WINDOW + '次' + (sugRolling * 100).toFixed(0) + '%</span>'
       : (sugRolling !== null && sugRolling >= 0.65)
-        ? '<span style="font-size:10px;color:#4ecca3;margin-left:4px;">🔥近' + state.strategyRecentResults[sug.strategy].length + '次' + (sugRolling * 100).toFixed(0) + '%</span>'
+        ? '<span style="font-size:10px;color:#4ecca3;margin-left:4px;">🔥近' + ROLLING_WINDOW + '次' + (sugRolling * 100).toFixed(0) + '%</span>'
         : '';
     // 连胜标识
     const sugWinStreak = state.strategyWinStreaks[sug.strategy] || 0;
@@ -6706,6 +6738,7 @@ function renderSuggestions() {
       ' <span class="confidence ' + confClass + '">' + sug.confidence + '胜率</span></div>' +
       '<div class="title ' + (sug.type === '胜进' ? 'attack' : (sug.type === '负追' ? 'defense' : 'flat')) + '">' + sug.title + '</div>' +
       '<div class="desc">' + sug.desc + '</div>' +
+      renderStrategyStatsLine(sug.strategy) +
       (sug.note ? '<div style="font-size:11px;color:#ffd93d;margin-top:4px;line-height:1.4;">📘 ' + sug.note + '</div>' : '') +
       '<span class="action ' + actionClass + '">' + sug.actionLabel + '</span>';
 
@@ -6725,12 +6758,83 @@ function renderSuggestions() {
   }
 }
 
-// 获取策略的滚动胜率（近50次）
+// 获取策略的滚动胜率（近 ROLLING_WINDOW 次；样本 < ROLLING_WINDOW 返回 null，不降级）
 function getRollingWR(strategyName) {
   const recent = state.strategyRecentResults[strategyName];
-  if (!recent || recent.length < 15) return null; // 样本不足不降级（至少15手才有统计参考价值）
-  const wins = recent.reduce(function(sum, r) { return sum + r; }, 0);
-  return wins / recent.length;
+  if (!recent || recent.length < ROLLING_WINDOW) return null; // 样本不足不降级
+  const win = recent.slice(-ROLLING_WINDOW);
+  const wins = win.reduce(function(sum, r) { return sum + r; }, 0);
+  return wins / win.length;
+}
+
+// 从日志按策略聚合历史命中/未中（实时 recommendation + 观察模式 recommendations 数组）
+// 命中 = recommendation.action === actualResult（不含和局，非 B/P 的观望建议不计）
+function aggregateStrategyStatsFromLogs(logs) {
+  var map = {};
+  function bump(key, isWin) {
+    if (!map[key]) map[key] = { wins: 0, losses: 0, count: 0 };
+    map[key].count++;
+    if (isWin) map[key].wins++;
+    else map[key].losses++;
+  }
+  for (var i = 0; i < logs.length; i++) {
+    var log = logs[i];
+    if (log.isPreload && !log.isObservation) continue;
+    if (log.isObservation && Array.isArray(log.recommendations)) {
+      if (log.actualResult === 'T') continue;
+      for (var j = 0; j < log.recommendations.length; j++) {
+        var r = log.recommendations[j];
+        if (!r || !r.strategy) continue;
+        if (r.action !== 'B' && r.action !== 'P') continue;
+        bump(r.strategy, r.action === log.actualResult);
+      }
+      continue;
+    }
+    var rec = log.recommendation;
+    if (!rec || !rec.strategy || log.actualResult === 'T') continue;
+    if (rec.action !== 'B' && rec.action !== 'P') continue;
+    bump(rec.strategy, rec.action === log.actualResult);
+  }
+  return map;
+}
+
+// 某策略的全部历史日志统计（completedSessions + 当前会话）
+function getStrategyLogStats(strategyName) {
+  var logs = [];
+  for (var i = 0; i < state.completedSessions.length; i++) {
+    var s = state.completedSessions[i];
+    if (s.sessionLog && s.sessionLog.length) logs = logs.concat(s.sessionLog);
+  }
+  if (state.sessionLog && state.sessionLog.length) logs = logs.concat(state.sessionLog);
+  var map = aggregateStrategyStatsFromLogs(logs);
+  var d = map[strategyName] || { wins: 0, losses: 0, count: 0 };
+  var ci = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer)
+    ? StatsAnalyzer.calculateConfidenceInterval(d.wins, d.count, 0.95)
+    : { lower: 0, upper: 1 };
+  var p = (d.count > 0 && typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer && StatsAnalyzer.exactBinomialTest)
+    ? StatsAnalyzer.exactBinomialTest(d.wins, d.count, 0.5)
+    : 1;
+  return {
+    n: d.count, wins: d.wins, losses: d.losses,
+    hit: d.count > 0 ? d.wins / d.count : 0,
+    ciLo: ci.lower, ciHi: ci.upper, p: p
+  };
+}
+
+// 策略历史表现一行（推荐卡片 / 下注建议）
+function renderStrategyStatsLine(strategyName) {
+  var st = getStrategyLogStats(strategyName);
+  if (!st || st.n === 0) {
+    return '<div style="font-size:10px;color:#666;margin-top:4px;">📈 历史样本: 暂无</div>';
+  }
+  var verdict;
+  if (st.n < ROLLING_WINDOW) verdict = '⚠️样本不足(N<' + ROLLING_WINDOW + ')，仅供参考';
+  else if (st.p < 0.05) verdict = st.hit > 0.5 ? '显著优于随机' : '⚠️显著劣于随机';
+  else verdict = '与随机无显著差异';
+  var hitColor = st.hit >= 0.5 ? '#4ecca3' : '#e94560';
+  return '<div style="font-size:10px;color:#aaa;margin-top:4px;line-height:1.5;">📈 历史 ' + st.n + ' 次: 命中 <b style="color:' + hitColor + ';">' +
+    (st.hit * 100).toFixed(1) + '%</b> (' + st.wins + '/' + st.n + ') · 95%CI [' +
+    (st.ciLo * 100).toFixed(0) + '%, ' + (st.ciHi * 100).toFixed(0) + '%] · p=' + st.p.toFixed(3) + ' · ' + verdict + '</div>';
 }
 
 // 凯利公式计算最优注码比例
@@ -6977,7 +7081,7 @@ function renderBetAdvice() {
   const failCount = state.strategyFailures[sug.strategy] || 0;
   const rollingWR = getRollingWR(sug.strategy);
   const rollingHtml = rollingWR !== null
-    ? '<div style="font-size:10px;color:' + (rollingWR < 0.5 ? '#e94560' : '#888') + ';margin-top:1px;">📊 近' + (state.strategyRecentResults[sug.strategy] || []).length + '次胜率: ' + (rollingWR * 100).toFixed(0) + '%</div>'
+    ? '<div style="font-size:10px;color:' + (rollingWR < 0.5 ? '#e94560' : '#888') + ';margin-top:1px;">📊 近' + ROLLING_WINDOW + '次胜率: ' + (rollingWR * 100).toFixed(0) + '%</div>'
     : '';
   // 极高信心样本量闸门提示
   var gateHtml = (tier._gateNote)
@@ -6986,7 +7090,7 @@ function renderBetAdvice() {
   const failHtml = failCount > 0
     ? '<div style="font-size:11px;color:#e94560;margin-top:2px;">⚠️ 该策略近期已失败 ' + failCount + ' 次，请降低注码谨慎操作</div>'
     : (rollingWR !== null && rollingWR < 0.5
-      ? '<div style="font-size:11px;color:#e94560;margin-top:2px;">🔻 衰退警告：近' + (state.strategyRecentResults[sug.strategy] || []).length + '次胜率仅' + (rollingWR * 100).toFixed(0) + '%，系统已自动降级</div>'
+      ? '<div style="font-size:11px;color:#e94560;margin-top:2px;">🔻 衰退警告：近' + ROLLING_WINDOW + '次胜率仅' + (rollingWR * 100).toFixed(0) + '%，系统已自动降级</div>'
       : '');
 
   // 连胜火热带
@@ -7033,6 +7137,7 @@ function renderBetAdvice() {
   if (riskBadgeHtml) statusParts.push(riskBadgeHtml);
   if (kellyInfo) statusParts.push(kellyInfo);
   if (rollingHtml) statusParts.push(rollingHtml);
+  statusParts.push(renderStrategyStatsLine(sug.strategy));
   if (_getStrategyTotalUses(sug.strategy) < 30) {
     statusParts.push('<div style="font-size:10px;color:#666;">⚠️ 该策略仅使用' + _getStrategyTotalUses(sug.strategy) + '次，样本不足</div>');
   }
@@ -9677,9 +9782,10 @@ function addResult(type, _prevAnalysis) {
       }
     }
   } else {
-    // 无推荐或无操作建议（如观望）：不强制记录输赢
+    // 无推荐或无操作建议（如观望）：不下注，不计输赢、不计盈亏（记入 roundsNoBet，不污染命中率分母）
     logEntry.profitImpact = 0;
     logEntry.userFollowed = false;
+    state.sessionStats.roundsNoBet = (state.sessionStats.roundsNoBet || 0) + 1;
   }
 
   // --- 缆式注码状态机（在负追分枪之前执行） ---
@@ -9855,6 +9961,9 @@ function undoResult() {
       state.sessionStats.roundsLost--;
     } else if (lastLog.actualResult === 'T') {
       state.sessionStats.roundsTied--;
+    } else {
+      // 无推荐/观望手（盈亏 0 且非和）
+      state.sessionStats.roundsNoBet = Math.max(0, (state.sessionStats.roundsNoBet || 0) - 1);
     }
 
     // 恢复策略滚动胜率（移除最近一次记录）
@@ -10331,43 +10440,61 @@ function openReview() {
   html += '<div style="font-size:12px;color:#aaa;">局数: ' + currRounds + ' | 盈亏: <b style="color:' + (currPL >= 0 ? '#4ecca3' : '#e94560') + ';">' + (currPL >= 0 ? '+' : '') + currPL.toLocaleString() + '</b></div>';
   html += '</div>';
 
-  // ===== 综合统计（跨所有会话）=====
+  // ===== 综合统计（跨所有会话，全部从日志重算，兼容旧数据）=====
   const sessions = state.completedSessions;
-  const allSessions = sessions.slice(); // 全部已完成会话 + 当前会话（如果有数据）
   const hasCurrent = currRounds > 0;
 
-  // 聚合所有策略数据
-  const allStrategyStats = {};
-  let totalRoundsAll = 0;
-  let totalWonAll = 0;
-  let totalTiedAll = 0;
-
-  // 合并已完成会话
+  // ================================================================
+  // 跨会话日志聚合（综合统计、策略排名、信心校准、趋势、条件分析共用）
+  // ================================================================
+  const allLogs = [];
   for (const s of sessions) {
-    totalRoundsAll += s.sessionStats.roundsPlayed || 0;
-    totalWonAll += s.sessionStats.roundsWon || 0;
-    totalTiedAll += s.sessionStats.roundsTied || 0;
-    const strStats = s.sessionStats.strategyStats || {};
-    for (const key of Object.keys(strStats)) {
-      if (!allStrategyStats[key]) allStrategyStats[key] = { wins: 0, losses: 0, count: 0 };
-      allStrategyStats[key].wins += strStats[key].wins || 0;
-      allStrategyStats[key].losses += strStats[key].losses || 0;
-      allStrategyStats[key].count += strStats[key].count || 0;
+    if (s.sessionLog && s.sessionLog.length) {
+      for (const log of s.sessionLog) {
+        allLogs.push(log);
+      }
+    }
+  }
+  if (hasCurrent && state.sessionLog) {
+    for (const log of state.sessionLog) {
+      allLogs.push(log);
     }
   }
 
-  // 合并当前会话
-  if (hasCurrent) {
-    totalRoundsAll += state.sessionStats.roundsPlayed;
-    totalWonAll += state.sessionStats.roundsWon;
-    totalTiedAll += state.sessionStats.roundsTied || 0;
-    const curStrStats = state.sessionStats.strategyStats || {};
-    for (const key of Object.keys(curStrStats)) {
-      if (!allStrategyStats[key]) allStrategyStats[key] = { wins: 0, losses: 0, count: 0 };
-      allStrategyStats[key].wins += curStrStats[key].wins || 0;
-      allStrategyStats[key].losses += curStrStats[key].losses || 0;
-      allStrategyStats[key].count += curStrStats[key].count || 0;
+  // 综合统计从实战日志重算：命中 = recommendation.action === actualResult（不含和局）；
+  // 无推荐/观望手不计入命中率分母（单列「观望」）
+  let totalWonAll = 0, totalLostAll = 0, totalTiedAll = 0, totalNoBetAll = 0;
+  for (const log of allLogs) {
+    if (log.isPreload) continue; // 铺牌/观察日志不参与实战综合统计
+    if (log.actualResult === 'T') { totalTiedAll++; continue; }
+    const rec = log.recommendation;
+    if (rec && rec.strategy && (rec.action === 'B' || rec.action === 'P')) {
+      if (rec.action === log.actualResult) totalWonAll++; else totalLostAll++;
+    } else {
+      totalNoBetAll++;
     }
+  }
+  // 按策略聚合（兼容旧版失真 strategyStats：一律从日志重算；含观察模式 recommendations）
+  let allStrategyStats = aggregateStrategyStatsFromLogs(allLogs);
+  let totalRoundsAll = totalWonAll + totalLostAll + totalTiedAll + totalNoBetAll;
+
+  // 兼容：极旧会话若没有任何日志可重算，回退到 sessionStats 汇总
+  if (totalRoundsAll === 0 && sessions.length > 0) {
+    totalWonAll = 0; totalTiedAll = 0;
+    for (const s of sessions) {
+      const ss = s.sessionStats || {};
+      totalRoundsAll += ss.roundsPlayed || 0;
+      totalWonAll += ss.roundsWon || 0;
+      totalTiedAll += ss.roundsTied || 0;
+      const strStats = ss.strategyStats || {};
+      for (const key of Object.keys(strStats)) {
+        if (!allStrategyStats[key]) allStrategyStats[key] = { wins: 0, losses: 0, count: 0 };
+        allStrategyStats[key].wins += strStats[key].wins || 0;
+        allStrategyStats[key].losses += strStats[key].losses || 0;
+        allStrategyStats[key].count += strStats[key].count || 0;
+      }
+    }
+    totalLostAll = Math.max(0, totalRoundsAll - totalWonAll - totalTiedAll);
   }
 
   const hasAnyData = totalRoundsAll > 0 || sessions.length > 0
@@ -10382,33 +10509,19 @@ function openReview() {
   }
 
   // --- 综合统计头部 ---
-  const effTotal = totalRoundsAll - totalTiedAll;
+  const effTotal = totalWonAll + totalLostAll;
   const overallWR = effTotal > 0 ? (totalWonAll / effTotal * 100).toFixed(1) : '0.0';
   html += '<div style="background:rgba(255,255,255,0.04);border-radius:8px;padding:8px 10px;margin-bottom:8px;">';
   html += '<div style="font-size:13px;font-weight:bold;color:#ffd93d;margin-bottom:4px;">🏆 综合统计 (' + (sessions.length + (hasCurrent ? 1 : 0)) + ' 会话)' + ((sessions.length + (hasCurrent ? 1 : 0)) === 0 ? ' · 暂无实战会话，下方「🔬 观察数据」为当前分析依据' : '') + '</div>';
   html += '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;font-size:11px;color:#aaa;">';
-  html += '<div>局数: <b style="color:#e0e0e0;">' + totalRoundsAll + '</b></div>';
-  html += '<div>胜/负/和: <b style="color:#4ecca3;">' + totalWonAll + '</b>/<b style="color:#e94560;">' + (totalRoundsAll - totalWonAll - totalTiedAll) + '</b>/<b style="color:#888;">' + totalTiedAll + '</b></div>';
-  html += '<div>总命中: <b style="color:' + (overallWR >= 50 ? '#4ecca3' : '#e94560') + ';">' + overallWR + '%</b></div>';
+  html += '<div>实战局数: <b style="color:#e0e0e0;">' + totalRoundsAll + '</b></div>';
+  html += '<div>命中/未中/和: <b style="color:#4ecca3;">' + totalWonAll + '</b>/<b style="color:#e94560;">' + totalLostAll + '</b>/<b style="color:#888;">' + totalTiedAll + '</b></div>';
+  html += '<div>推荐命中率: <b style="color:' + (overallWR >= 50 ? '#4ecca3' : '#e94560') + ';">' + overallWR + '%</b></div>';
   html += '</div>';
-
-  // ================================================================
-  // 跨会话日志聚合（用于信心校准、趋势、条件分析）
-  // ================================================================
-  const allLogs = [];
-  for (const s of sessions) {
-    if (s.sessionLog && s.sessionLog.length) {
-      for (const log of s.sessionLog) {
-        allLogs.push(log);
-      }
-    }
+  if (totalNoBetAll > 0) {
+    html += '<div style="font-size:10px;color:#888;margin-top:2px;">观望(无推荐): ' + totalNoBetAll + ' 局（不计入命中率）</div>';
   }
-  // 合并当前会话
-  if (hasCurrent) {
-    for (const log of state.sessionLog) {
-      allLogs.push(log);
-    }
-  }
+  html += '</div>';
 
   // --- 聚合数据：按策略追踪推荐和盈亏 ---
   const strKeys = Object.keys(allStrategyStats);
@@ -10432,7 +10545,14 @@ function openReview() {
         const s = allStrategyStats[k];
         const wr2 = s.count > 0 ? (s.wins / s.count * 100) : 0;
         const profit = profitByStrategy[k] || 0;
-        return { name: k, wins: s.wins, losses: s.losses, count: s.count, winRate: wr2, profit: profit };
+        const ci = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer)
+          ? StatsAnalyzer.calculateConfidenceInterval(s.wins, s.count, 0.95)
+          : { lower: 0, upper: 1 };
+        const pv = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer && StatsAnalyzer.exactBinomialTest)
+          ? StatsAnalyzer.exactBinomialTest(s.wins, s.count, 0.5)
+          : 1;
+        return { name: k, wins: s.wins, losses: s.losses, count: s.count, winRate: wr2, profit: profit,
+                 ciLo: ci.lower * 100, ciHi: ci.upper * 100, p: pv };
       })
       .sort(function(a, b) { return b.winRate - a.winRate; });
 
@@ -10454,29 +10574,36 @@ function openReview() {
       html += '<div id="reviewTabWinRate">';
       html += '<div style="font-size:12px;font-weight:bold;color:#4ecca3;margin-bottom:4px;">🥇 策略胜率排行榜</div>';
       html += '<div style="max-height:240px;overflow-y:auto;">';
-      html += '<div style="display:grid;grid-template-columns:3fr 1fr 1fr 1fr 1.5fr;gap:2px;padding:3px 6px;font-size:10px;color:#888;border-bottom:1px solid rgba(255,255,255,0.1);font-weight:bold;">';
-      html += '<div>策略</div><div style="text-align:center;">次数</div><div style="text-align:center;">胜</div><div style="text-align:center;">负</div><div style="text-align:right;">胜率</div>';
+      html += '<div style="display:grid;grid-template-columns:2.4fr 0.7fr 0.6fr 0.6fr 1fr 2.2fr;gap:2px;padding:3px 6px;font-size:10px;color:#888;border-bottom:1px solid rgba(255,255,255,0.1);font-weight:bold;">';
+      html += '<div>策略</div><div style="text-align:center;">次数</div><div style="text-align:center;">胜</div><div style="text-align:center;">负</div><div style="text-align:right;">命中率</div><div style="text-align:right;">95%CI · p</div>';
       html += '</div>';
 
+      let medalIdx = 0;
       for (let ri = 0; ri < ranked.length; ri++) {
         const r = ranked[ri];
-        const medal = ri === 0 ? '🥇' : (ri === 1 ? '🥈' : (ri === 2 ? '🥉' : ''));
+        const eligible = r.count >= ROLLING_WINDOW; // 样本 <30 手不参与奖牌排名
+        const medal = eligible ? (medalIdx === 0 ? '🥇' : (medalIdx === 1 ? '🥈' : (medalIdx === 2 ? '🥉' : ''))) : '';
+        if (eligible) medalIdx++;
         const wrStr = r.winRate.toFixed(1) + '%';
         const wrColor = r.winRate >= 65 ? '#4ecca3' : (r.winRate >= 50 ? '#ffd93d' : '#e94560');
         const barPct = Math.min(r.winRate, 100);
-        html += '<div style="display:grid;grid-template-columns:3fr 1fr 1fr 1fr 1.5fr;gap:2px;padding:3px 6px;font-size:11px;border-bottom:1px solid rgba(255,255,255,0.04);position:relative;">';
+        const ciStr = '[' + r.ciLo.toFixed(0) + ', ' + r.ciHi.toFixed(0) + '] · p=' + r.p.toFixed(3);
+        const smallTag = eligible ? '' : ' <span style="color:#e94560;">⚠️</span>';
+        html += '<div style="display:grid;grid-template-columns:2.4fr 0.7fr 0.6fr 0.6fr 1fr 2.2fr;gap:2px;padding:3px 6px;font-size:11px;border-bottom:1px solid rgba(255,255,255,0.04);position:relative;">';
         html += '<div style="position:absolute;left:0;top:0;bottom:0;width:' + barPct + '%;background:rgba(78,204,163,0.08);border-radius:0 2px 2px 0;"></div>';
         html += '<div style="position:relative;z-index:1;display:flex;align-items:center;gap:3px;">' + medal + '<span style="color:#e0e0e0;font-size:11px;">' + r.name + '</span></div>';
         html += '<div style="text-align:center;position:relative;z-index:1;color:#888;">' + r.count + '</div>';
         html += '<div style="text-align:center;position:relative;z-index:1;color:#4ecca3;">' + r.wins + '</div>';
         html += '<div style="text-align:center;position:relative;z-index:1;color:#e94560;">' + r.losses + '</div>';
         html += '<div style="text-align:right;position:relative;z-index:1;color:' + wrColor + ';font-weight:bold;">' + wrStr + '</div>';
+        html += '<div style="text-align:right;position:relative;z-index:1;color:#aaa;font-size:10px;">' + ciStr + smallTag + '</div>';
         html += '</div>';
       }
+      html += '<div style="margin-top:4px;font-size:10px;color:#666;">命中率 = 推荐方向与开奖结果一致的比例（非和局）；95%CI 为 Wilson 区间，p 为精确二项检验（H0: 50%）；⚠️ 表示样本 &lt;' + ROLLING_WINDOW + ' 手，不参与奖牌排名，结论仅供参考</div>';
 
       const insufficient = strKeys.filter(function(k) { return allStrategyStats[k].count < 2; });
       if (insufficient.length > 0) {
-        html += '<div style="margin-top:4px;font-size:10px;color:#666;">样本不足（<2次）: ' + insufficient.map(function(k) { return k + '(' + allStrategyStats[k].count + '次)'; }).join('、') + '</div>';
+        html += '<div style="margin-top:4px;font-size:10px;color:#666;">样本过少（&lt;2次）: ' + insufficient.map(function(k) { return k + '(' + allStrategyStats[k].count + '次)'; }).join('、') + '</div>';
       }
       html += '</div></div>'; // end Tab 1
 
@@ -10835,12 +10962,14 @@ function openReview() {
       html += '</div>'; // end Tab 7
 
       // ===== 分析建议 =====
-      const best = ranked[0];
-      if (best && best.winRate >= 60) {
+      // 只从样本量 >= ROLLING_WINDOW 的策略里挑「王牌」，并要求统计显著（精确二项 p<0.05），避免小样本高胜率误导
+      const qualified = ranked.filter(function(r) { return r.count >= ROLLING_WINDOW; });
+      const best = qualified.length > 0 ? qualified[0] : null;
+      if (best && best.p < 0.05 && best.winRate >= 60) {
         html += '<div style="margin-top:6px;padding:5px 8px;background:rgba(78,204,163,0.1);border-radius:6px;font-size:11px;color:#4ecca3;">';
-        html += '💡 <b>综合建议</b>：当前王牌策略是「' + best.name + '」（胜率' + best.winRate.toFixed(1) + '%）。';
-        if (ranked.length >= 2 && ranked[0].winRate - ranked[1].winRate < 5) {
-          html += '「' + ranked[1].name + '」表现接近，可作为备选。';
+        html += '💡 <b>综合建议</b>：当前王牌策略是「' + best.name + '」（命中率' + best.winRate.toFixed(1) + '%，N=' + best.count + '，p=' + best.p.toFixed(3) + '，统计显著）。';
+        if (qualified.length >= 2 && qualified[0].winRate - qualified[1].winRate < 5) {
+          html += '「' + qualified[1].name + '」表现接近，可作为备选。';
         }
         // 盈利排名建议
         const bestProfit = profitRanked[0];
@@ -10982,8 +11111,9 @@ function openReview() {
       var preC = s.preloadCount || 0;
       var liveDisplay = (s.isLiveMode && s.road.length > preC) ? ('实战' + (s.road.length - preC) + ' ') : '';
       html += '<span style="font-size:10px;color:#888;margin-left:4px;">' + dur + ' · ' + liveDisplay + s.road.length + '局</span></div>';
-      const effRounds = s.sessionStats.roundsPlayed - (s.sessionStats.roundsTied || 0);
-      const wr = effRounds > 0 ? (s.sessionStats.roundsWon / effRounds * 100).toFixed(1) : '0.0';
+      const sEval = (s.sessionLog || []).filter(function(l) { return l.recommendation && l.recommendation.strategy && (l.recommendation.action === 'B' || l.recommendation.action === 'P') && l.actualResult !== 'T'; });
+      const sHit = sEval.filter(function(l) { return l.recommendation.action === l.actualResult; }).length;
+      const wr = sEval.length > 0 ? (sHit / sEval.length * 100).toFixed(1) : '0.0';
       html += '<div><b style="color:' + (pl >= 0 ? '#4ecca3' : '#e94560') + ';font-size:12px;">' + (pl >= 0 ? '+' : '') + pl.toLocaleString() + '</b>';
       html += '<span style="font-size:10px;color:#888;margin-left:4px;">(' + wr + '%)</span></div>';
       html += '</div>';
@@ -11073,8 +11203,21 @@ function showSessionDetail(index) {
   const end = new Date(s.endTime);
   const dur = formatDuration(s.endTime - s.startTime);
   const pl = s.profitLoss;
-  const effRounds = s.sessionStats.roundsPlayed - (s.sessionStats.roundsTied || 0);
-  const wr = effRounds > 0 ? (s.sessionStats.roundsWon / effRounds * 100).toFixed(1) : '0.0';
+
+  // 从日志重算本会话命中/未中/和/观望（兼容旧导出数据，避免依赖旧口径 sessionStats）
+  const sLogs = (s.sessionLog || []).filter(function(l) { return !l.isPreload; });
+  let sWins = 0, sLosses = 0, sTies = 0, sNoBet = 0;
+  for (const l of sLogs) {
+    if (l.actualResult === 'T') { sTies++; continue; }
+    const rec = l.recommendation;
+    if (rec && rec.strategy && (rec.action === 'B' || rec.action === 'P')) {
+      if (rec.action === l.actualResult) sWins++; else sLosses++;
+    } else {
+      sNoBet++;
+    }
+  }
+  const effRounds = sWins + sLosses;
+  const wr = effRounds > 0 ? (sWins / effRounds * 100).toFixed(1) : '0.0';
 
   html += '<div style="background:rgba(255,255,255,0.04);border-radius:8px;padding:8px 10px;margin-bottom:10px;">';
   html += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;font-size:12px;color:#aaa;">';
@@ -11085,10 +11228,8 @@ function showSessionDetail(index) {
   html += '<div>总手数: ' + s.road.length + '</div>';
   html += '<div>实战手: ' + (s.isLiveMode ? liveR : 0) + '</div>';
   html += '<div>盈亏: <b style="color:' + (pl >= 0 ? '#4ecca3' : '#e94560') + ';">' + (pl >= 0 ? '+' : '') + pl.toLocaleString() + '</b></div>';
-  html += '<div>胜: ' + s.sessionStats.roundsWon + '</div>';
-  html += '<div>负: ' + s.sessionStats.roundsLost + '</div>';
-  html += '<div>和: ' + (s.sessionStats.roundsTied || 0) + '</div>';
-  html += '<div>命中率: <b>' + wr + '%</b></div>';
+  html += '<div>命中: ' + sWins + ' | 未中: ' + sLosses + ' | 和: ' + sTies + (sNoBet > 0 ? ' | 观望: ' + sNoBet : '') + '</div>';
+  html += '<div>命中率: <b>' + wr + '%</b> (' + sWins + '/' + effRounds + ')</div>';
   html += '<div>本金: ' + s.initCapital.toLocaleString() + '</div>';
 
   // 点数数据统计（如有）
@@ -11106,25 +11247,31 @@ function showSessionDetail(index) {
   html += '</div>';
   html += '</div>';
 
-  // --- 策略表现表 ---
-  const strStats = s.sessionStats.strategyStats;
+  // --- 策略表现表（从日志重算，命中与未中均计入；兼容旧数据）---
+  let strStats = aggregateStrategyStatsFromLogs(s.sessionLog || []);
+  if (Object.keys(strStats).length === 0 && s.sessionStats && s.sessionStats.strategyStats && Object.keys(s.sessionStats.strategyStats).length > 0) {
+    const fbStats = s.sessionStats.strategyStats;
+    for (const k in fbStats) strStats[k] = { wins: fbStats[k].wins || 0, losses: fbStats[k].losses || 0, count: fbStats[k].count || 0 };
+  }
   const strKeys = Object.keys(strStats);
   if (strKeys.length > 0) {
     html += '<div style="font-size:13px;font-weight:bold;color:#4ecca3;margin:8px 0 4px;">📋 策略表现</div>';
     html += '<div style="font-size:11px;overflow-x:auto;">';
     html += '<table style="width:100%;border-collapse:collapse;">';
-    html += '<tr style="color:#888;border-bottom:1px solid rgba(255,255,255,0.1);"><td style="padding:3px 6px;">策略</td><td style="padding:3px 6px;text-align:center;">次数</td><td style="padding:3px 6px;text-align:center;">胜率</td><td style="padding:3px 6px;text-align:right;">表现</td></tr>';
+    html += '<tr style="color:#888;border-bottom:1px solid rgba(255,255,255,0.1);"><td style="padding:3px 6px;">策略</td><td style="padding:3px 6px;text-align:center;">次数</td><td style="padding:3px 6px;text-align:center;">胜/负</td><td style="padding:3px 6px;text-align:center;">命中率 (95%CI)</td></tr>';
     // 按使用次数排序
     const sorted = strKeys.sort(function(a, b) { return strStats[b].count - strStats[a].count; });
     for (const key of sorted) {
       const ss = strStats[key];
       const winRate = ss.count > 0 ? (ss.wins / ss.count * 100).toFixed(0) : '0';
-      const perf = ss.wins >= ss.losses ? '✅' : (ss.wins > 0 ? '⚠️' : '❌');
+      const ci = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer)
+        ? StatsAnalyzer.calculateConfidenceInterval(ss.wins, ss.count, 0.95)
+        : { lower: 0, upper: 1 };
       html += '<tr style="border-bottom:1px solid rgba(255,255,255,0.05);">';
       html += '<td style="padding:2px 6px;font-size:11px;">' + key + '</td>';
       html += '<td style="padding:2px 6px;text-align:center;">' + ss.count + '</td>';
-      html += '<td style="padding:2px 6px;text-align:center;">' + winRate + '%</td>';
-      html += '<td style="padding:2px 6px;text-align:right;">' + perf + '</td>';
+      html += '<td style="padding:2px 6px;text-align:center;color:#aaa;">' + ss.wins + '/' + ss.losses + '</td>';
+      html += '<td style="padding:2px 6px;text-align:center;">' + winRate + '% <span style="color:#777;font-size:10px;">[' + (ci.lower * 100).toFixed(0) + '%, ' + (ci.upper * 100).toFixed(0) + '%]</span></td>';
       html += '</tr>';
     }
     html += '</table>';
@@ -11191,9 +11338,9 @@ function showSessionDetail(index) {
   if (s.sessionLog && s.sessionLog.length > 0) {
     const highConfFailures = s.sessionLog.filter(function(log) {
       return log.recommendation &&
-             !log.recommendation.isUserOverride && // 排除用户覆盖操作
              (log.recommendation.confidence === '高' || log.recommendation.confidence === '极高') &&
              log.actualResult !== 'T' &&
+             (log.recommendation.action === 'B' || log.recommendation.action === 'P') &&
              log.recommendation.action !== log.actualResult;
     });
 
@@ -11213,20 +11360,18 @@ function showSessionDetail(index) {
       html += '</div></div>';
     }
 
-    // 分析跟随率
-    const followed = s.sessionLog.filter(function(log) { return log.userFollowed === true && log.actualResult !== 'T'; });
-    const notFollowed = s.sessionLog.filter(function(log) { return log.userFollowed === false && log.actualResult !== 'T'; });
-    const overrode = s.sessionLog.filter(function(log) { return log.recommendation && log.recommendation.isUserOverride && log.actualResult !== 'T'; });
-    if (followed.length + notFollowed.length > 0) {
-      html += '<div style="font-size:13px;font-weight:bold;color:#ffd93d;margin:8px 0 4px;">📈 推荐跟随率</div>';
+    // 分析推荐命中率（命中 = 推荐方向与开奖结果一致）
+    const evalLogs = s.sessionLog.filter(function(log) { return log.recommendation && log.recommendation.strategy && (log.recommendation.action === 'B' || log.recommendation.action === 'P') && log.actualResult !== 'T'; });
+    const hitCount = evalLogs.filter(function(log) { return log.recommendation.action === log.actualResult; }).length;
+    const missCount = evalLogs.length - hitCount;
+    if (evalLogs.length > 0) {
+      const hitRate = (hitCount / evalLogs.length * 100).toFixed(0);
+      html += '<div style="font-size:13px;font-weight:bold;color:#ffd93d;margin:8px 0 4px;">📈 推荐命中率</div>';
       html += '<div style="font-size:12px;color:#aaa;">';
-      html += '跟随推荐: <b style="color:#4ecca3;">' + followed.length + '</b> 次';
-      if (overrode.length > 0) {
-        html += ' | 自行选择: <b style="color:#ffd93d;">' + overrode.length + '</b> 次';
-      }
-      html += ' | 未跟随: ' + (notFollowed.length - overrode.length) + ' 次';
-      const followRate = (followed.length / Math.max(followed.length + notFollowed.length, 1) * 100).toFixed(0);
-      html += ' | 跟随率: <b>' + followRate + '%</b>';
+      html += '命中: <b style="color:#4ecca3;">' + hitCount + '</b> 次';
+      html += ' | 未中: <b style="color:#e94560;">' + missCount + '</b> 次';
+      html += ' | 命中率: <b>' + hitRate + '%</b>';
+      if (sNoBet > 0) html += ' | 观望(无推荐): ' + sNoBet + ' 次';
       html += '</div>';
     }
   }
@@ -11239,14 +11384,8 @@ function showSessionDetail(index) {
     // 查找是否有日志标记
     const log = s.sessionLog ? s.sessionLog.find(function(l) { return l.roundIndex === i + 1; }) : null;
     let marker = '';
-    if (log && log.recommendation && log.actualResult !== 'T') {
-      if (log.recommendation.isUserOverride) {
-        marker = '⚠️'; // 用户未跟随推荐，自己选的方向
-      } else if (log.recommendation.action === log.actualResult) {
-        marker = '✅';
-      } else {
-        marker = '❌';
-      }
+    if (log && log.recommendation && log.recommendation.strategy && log.actualResult !== 'T') {
+      marker = (log.recommendation.action === log.actualResult) ? '✅' : '❌';
     }
     html += '<div style="width:26px;height:26px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:bold;background:' + (r === 'B' ? '#e94560' : (r === 'P' ? '#4ecca3' : '#ffd93d')) + ';color:' + (r === 'T' ? '#333' : '#fff') + ';position:relative;">';
     html += (r === 'B' ? '庄' : (r === 'P' ? '闲' : '和'));
@@ -11256,7 +11395,7 @@ function showSessionDetail(index) {
     html += '</div>';
   }
   html += '</div>';
-  html += '<div style="font-size:10px;color:#888;margin-top:4px;">✅ 推荐正确 ❌ 推荐错误 ⚠️ 用户未跟随 无标记=无推荐或和局</div>';
+  html += '<div style="font-size:10px;color:#888;margin-top:4px;">✅ 推荐命中 ❌ 推荐未中 无标记=无推荐或和局</div>';
 
   // --- 导出按钮 ---
   html += '<div style="margin-top:12px;display:flex;gap:6px;">';
@@ -11278,21 +11417,27 @@ function exportSessionReport(index) {
   const s = sessions[index];
   const start = new Date(s.startTime);
   const pl = s.profitLoss;
-  const effRounds = s.sessionStats.roundsPlayed - (s.sessionStats.roundsTied || 0);
-  const wr = effRounds > 0 ? (s.sessionStats.roundsWon / effRounds * 100).toFixed(1) : '0.0';
+  // 从日志重算命中率与策略表现（兼容旧导出数据）
+  const repEval = (s.sessionLog || []).filter(function(l) { return l.recommendation && l.recommendation.strategy && (l.recommendation.action === 'B' || l.recommendation.action === 'P') && l.actualResult !== 'T'; });
+  const repHits = repEval.filter(function(l) { return l.recommendation.action === l.actualResult; }).length;
+  const wr = repEval.length > 0 ? (repHits / repEval.length * 100).toFixed(1) : '0.0';
   const dur = formatDuration(s.endTime - s.startTime);
 
   let report = '=== Baccarat 复盘报告 ===\n';
   report += '时间: ' + start.toLocaleString() + ' (' + dur + ')\n';
   var pcount = s.preloadCount || 0;
   report += '总手数: ' + s.road.length + ' | 实战手: ' + (s.isLiveMode ? Math.max(0, s.road.length - pcount) : 0) + ' | 盈亏: ' + (pl >= 0 ? '+' : '') + pl + '\n';
-  report += '命中率: ' + wr + '% (' + s.sessionStats.roundsWon + '/' + effRounds + '，不含和局)\n\n';
+  report += '命中率: ' + wr + '% (' + repHits + '/' + repEval.length + '，不含和局)\n\n';
   report += '--- 策略表现 ---\n';
-  const keys = Object.keys(s.sessionStats.strategyStats);
+  const repByStrat = aggregateStrategyStatsFromLogs(s.sessionLog || []);
+  const keys = Object.keys(repByStrat);
   for (const key of keys) {
-    const ss = s.sessionStats.strategyStats[key];
+    const ss = repByStrat[key];
+    const ci = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer)
+      ? StatsAnalyzer.calculateConfidenceInterval(ss.wins, ss.count, 0.95)
+      : { lower: 0, upper: 1 };
     const sr = ss.count > 0 ? (ss.wins / ss.count * 100).toFixed(0) + '%' : 'N/A';
-    report += key + ': ' + ss.count + '次, 胜率' + sr + '\n';
+    report += key + ': ' + ss.count + '次, 命中率' + sr + ' (' + ss.wins + '胜' + ss.losses + '负, 95%CI ' + (ci.lower * 100).toFixed(0) + '-' + (ci.upper * 100).toFixed(0) + '%)\n';
   }
   report += '\n--- 路单 ---\n';
   report += s.road.map(function(r) { return r === 'B' ? '庄' : (r === 'P' ? '闲' : '和'); }).join(' ');
@@ -11671,8 +11816,7 @@ function openSettings(presetTab) {
     var rightHtml = sNote;
     if (sRolling !== null) {
       var sColor = sRolling < 0.5 ? '#e94560' : (sRolling >= 0.65 ? '#4ecca3' : '#ffd93d');
-      var sLen = (state.strategyRecentResults[stName] || []).length;
-      rightHtml += '<span style="font-size:10px;color:' + sColor + ';">近' + sLen + '次' + (sRolling * 100).toFixed(0) + '%</span>';
+      rightHtml += '<span style="font-size:10px;color:' + sColor + ';">近' + ROLLING_WINDOW + '次' + (sRolling * 100).toFixed(0) + '%</span>';
     } else {
       rightHtml += '<span style="font-size:10px;color:#666;">暂无近况</span>';
     }
@@ -11711,10 +11855,13 @@ function openSettings(presetTab) {
       html += '<div style="font-size:11px;color:#4ecca3;">' + escapeHtml(cs.name) + ' <span style="font-size:10px;color:#888;">→ ' + (cs.direction === 'B' ? '👑庄' : '👤闲') + ' · ' + cs.confidence + '</span></div>';
       html += '<div style="font-size:10px;color:#666;">' + escapeHtml(cs.description || '') + '</div>';
       // 显示滚动胜率
+      var csHist = getStrategyLogStats(cs.name);
+      if (csHist.n > 0) {
+        html += '<div style="font-size:10px;color:' + (csHist.hit >= 0.5 ? '#4ecca3' : '#e94560') + ';">📈 历史' + csHist.n + '次 ' + (csHist.hit * 100).toFixed(0) + '% [' + (csHist.ciLo * 100).toFixed(0) + '-' + (csHist.ciHi * 100).toFixed(0) + ']' + (csHist.n < ROLLING_WINDOW ? ' ⚠️样本不足' : '') + '</div>';
+      }
       var csr = getRollingWR(cs.name);
       if (csr !== null) {
-        var csrLen = (state.strategyRecentResults[cs.name] || []).length;
-        html += '<div style="font-size:10px;color:' + (csr < 0.5 ? '#e94560' : '#4ecca3') + ';">📊 近' + csrLen + '次胜率: ' + (csr * 100).toFixed(0) + '%</div>';
+        html += '<div style="font-size:10px;color:' + (csr < 0.5 ? '#e94560' : '#4ecca3') + ';">📊 近' + ROLLING_WINDOW + '次胜率: ' + (csr * 100).toFixed(0) + '%</div>';
       }
       html += '</div>';
       html += '<div style="display:flex;gap:4px;align-items:center;">';
