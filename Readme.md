@@ -21,7 +21,7 @@
 | 缆式（注码法） | 19 套（马丁/楼梯/孖宝/循环/胜进 5 种模式） |
 | 信号 | 约 50 种（长龙/单跳/三路/三珠/点数/金手指/和局断势等） |
 | 函数 | 约 300 个 |
-| 测试 | 393 用例，**100% 通过**（`node run_all_tests.js`） |
+| 测试 | 394 用例，**100% 通过**（`node run_all_tests.js`） |
 | 决策管线 | 感知 → 建议 → 加权仲裁 → 执行 → 决策追溯 |
 
 ## 核心能力
@@ -84,11 +84,11 @@
 ## 运行测试
 
 ```bash
-node run_all_tests.js   # 393 用例，应 100% 通过
+node run_all_tests.js   # 394 用例，应 100% 通过
 node _test_wallet.js    # 钱包专项 16 用例
 ```
 
-测试套件：`_test_qa_full.js`（228）、`_test_kr1_ux.js`（48）、`_test_kr2_security.js`（39）、`_test_kr3_business.js`（54）、`_test_kr4_ops.js`（24）。
+测试套件：`_test_qa_full.js`（229）、`_test_kr1_ux.js`（48）、`_test_kr2_security.js`（39）、`_test_kr3_business.js`（54）、`_test_kr4_ops.js`（24）。
 
 ---
 

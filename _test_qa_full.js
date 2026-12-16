@@ -3107,6 +3107,34 @@ test('37.5 移动端适配 CSS（≤480px 热力图网格 / 图表 SVG 自适应
   assert(html.indexOf('.bps-hm { padding: 6px 6px; }') >= 0, 'mobile heatmap padding');
 });
 
+test('37.6 移动端细节：计算器对比表横向滚动 + 数字输入防 iOS 缩放', function() {
+  assert(html.indexOf('.bps-table-scroll { overflow-x: auto;') >= 0, 'table scroll CSS');
+  assert(html.indexOf('.bps-table-scroll table { min-width: 460px; }') >= 0, 'table min-width CSS');
+  assert(html.indexOf('.modal-box .bps-num { font-size: 16px !important; min-height: 32px; }') >= 0, '16px input CSS');
+  resetAll();
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    openBankrollCalc();
+    var body = cache['modalBody'].innerHTML;
+    ['kcP', 'kcB', 'kcCapital', 'kcFrac'].forEach(function(id) {
+      assert(new RegExp('id="' + id + '" class="bps-num"').test(body), id + ' has bps-num class');
+    });
+    cache['kcP'] = mkEl(); cache['kcP'].value = '54';
+    cache['kcB'] = mkEl(); cache['kcB'].value = '1';
+    cache['kcCapital'] = mkEl(); cache['kcCapital'].value = '10000';
+    cache['kcFrac'] = mkEl(); cache['kcFrac'].value = '25';
+    renderBankrollCalcResult();
+    var res = cache['kcResult'].innerHTML;
+    assert(res.indexOf('<div class="bps-table-scroll"><table') >= 0 && res.indexOf('</table></div>') >= 0, 'table wrapped in scroll container');
+    // 复盘「我在这」输入框同样带 bps-num
+    assert(/id="posN" class="bps-num"/.test(html) && /id="posW" class="bps-num"/.test(html) && /id="posP0" class="bps-num"/.test(html), 'pos inputs bps-num');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+});
+
 // ============================================================
 // RESULTS
 // ============================================================

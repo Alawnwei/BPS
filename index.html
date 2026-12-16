@@ -626,6 +626,11 @@ body {
   .prac-hm-cell { padding: 3px 4px; }
   .prac-hm-rate { font-size: 12px; }
   .prac-hm-sub { font-size: 8px; letter-spacing: -0.2px; }
+  /* 计算器对比表横向滚动，不挤压列 */
+  .bps-table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .bps-table-scroll table { min-width: 460px; }
+  /* 数字输入 16px 防止 iOS 聚焦自动放大 */
+  .modal-box .bps-num { font-size: 16px !important; min-height: 32px; }
 }
 </style>
 </head>
@@ -11045,7 +11050,7 @@ function renderBankrollCalcResult() {
   } else {
     html += '<div style="margin-bottom:6px;padding:6px 8px;background:rgba(78,204,163,0.08);border:1px solid rgba(78,204,163,0.3);border-radius:6px;font-size:11px;color:#9fe0cc;line-height:1.6;">✅ <b>正期望</b>：满凯利 f* = ' + (r.fullKelly * 100).toFixed(2) + '%，分数凯利（' + (r.frac * 100).toFixed(0) + '%）建议每注押 <b>' + Math.round(r.stake).toLocaleString() + '</b>（' + (r.fKelly * 100).toFixed(2) + '% 资金）。真实牌局赔率/胜率随时变动，务必先确认优势真实存在。</div>';
   }
-  html += '<table style="width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums;">';
+  html += '<div class="bps-table-scroll"><table style="width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums;">';
   html += '<tr style="color:#888;"><td style="padding:2px 4px;">注码方式</td><td style="text-align:right;">每注比例 f</td><td style="text-align:right;">每注期望收益</td><td style="text-align:right;">每注对数增长率 g(f)</td><td style="padding-left:8px;">说明</td></tr>';
   for (var j = 0; j < r.rows.length; j++) {
     var row = r.rows[j];
@@ -11058,7 +11063,7 @@ function renderBankrollCalcResult() {
       + '<td style="padding-left:8px;color:#888;font-size:10px;">' + row.note + '</td></tr>';
   }
   html += '<tr style="border-top:1px solid rgba(255,255,255,0.05);color:#bbb;"><td style="padding:2px 4px;">马丁 / 负追 1-2-4-8</td><td style="text-align:right;">递增</td><td style="text-align:right;">不改变 EV</td><td style="text-align:right;color:#e94560;font-weight:bold;">放大波动</td><td style="padding-left:8px;color:#888;font-size:10px;">只改变回撤/破产分布（见 risk_sim §3E），不创造优势</td></tr>';
-  html += '</table>';
+  html += '</table></div>';
   html += '<div style="font-size:10px;color:#666;margin-top:4px;line-height:1.6;">口径：p 为「按非和局计」的命中率（和局退回本金）；g(f) = p·ln(1+b·f) + (1−p)·ln(1−f)，为每注资金的期望对数增长率（长期几何增长率）。EV ≤ 0 时任何 f&gt;0 都满足 g(f)&lt;0。</div>';
   out.innerHTML = html;
 }
@@ -11077,10 +11082,10 @@ function openBankrollCalc() {
     html += '<option value="' + pk[i] + '">' + KELLY_PRESETS[pk[i]].label + '</option>';
   }
   html += '</select>';
-  html += '<label>胜率 p <input id="kcP" type="number" min="0.01" max="99.99" step="0.1" value="' + (KELLY_PRESETS.banker.p * 100).toFixed(3) + '" oninput="renderBankrollCalcResult()" style="width:80px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#4ecca3;font-size:12px;padding:3px 6px;"> %</label>';
-  html += '<label>净赔 b <input id="kcB" type="number" min="0.01" step="0.05" value="' + KELLY_PRESETS.banker.b + '" oninput="renderBankrollCalcResult()" style="width:64px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#ffd93d;font-size:12px;padding:3px 6px;"> : 1</label>';
-  html += '<label>资金 <input id="kcCapital" type="number" min="1" step="100" value="' + Math.max(1, Math.round(state.capital || 10000)) + '" oninput="renderBankrollCalcResult()" style="width:90px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#4ecca3;font-size:12px;padding:3px 6px;"></label>';
-  html += '<label>分数凯利 <select id="kcFrac" onchange="renderBankrollCalcResult()" style="background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#e0e0e0;font-size:12px;padding:3px 6px;"><option value="100">100% 满凯利</option><option value="50">50%</option><option value="25" selected>25%（推荐）</option><option value="10">10%</option></select></label>';
+  html += '<label>胜率 p <input id="kcP" class="bps-num" type="number" min="0.01" max="99.99" step="0.1" value="' + (KELLY_PRESETS.banker.p * 100).toFixed(3) + '" oninput="renderBankrollCalcResult()" style="width:80px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#4ecca3;font-size:12px;padding:3px 6px;"> %</label>';
+  html += '<label>净赔 b <input id="kcB" class="bps-num" type="number" min="0.01" step="0.05" value="' + KELLY_PRESETS.banker.b + '" oninput="renderBankrollCalcResult()" style="width:64px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#ffd93d;font-size:12px;padding:3px 6px;"> : 1</label>';
+  html += '<label>资金 <input id="kcCapital" class="bps-num" type="number" min="1" step="100" value="' + Math.max(1, Math.round(state.capital || 10000)) + '" oninput="renderBankrollCalcResult()" style="width:90px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#4ecca3;font-size:12px;padding:3px 6px;"></label>';
+  html += '<label>分数凯利 <select id="kcFrac" class="bps-num" onchange="renderBankrollCalcResult()" style="background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#e0e0e0;font-size:12px;padding:3px 6px;"><option value="100">100% 满凯利</option><option value="50">50%</option><option value="25" selected>25%（推荐）</option><option value="10">10%</option></select></label>';
   html += '</div>';
   html += '<div id="kcResult" style="margin-bottom:8px;"></div>';
   html += '<div style="text-align:center;"><button class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="closeModal()">关闭</button></div>';
@@ -12468,9 +12473,9 @@ function openReview() {
   html += '<div id="myPositionCard" style="margin-top:12px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);">';
   html += '<div class="bpc-card-title">📍 我在这：你的命中率 vs 随机基准 <span style="font-weight:normal;color:var(--chart-muted);">（输入样本，看它落在随机波动区间的哪里）</span></div>';
   html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px;color:#aaa;margin-bottom:6px;">';
-  html += '<label>注数 N <input id="posN" type="number" min="1" value="' + myNRec + '" oninput="renderMyPositionResult()" style="width:70px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#e0e0e0;font-size:12px;padding:2px 6px;"></label>';
-  html += '<label>命中数 W <input id="posW" type="number" min="0" value="' + myWins + '" oninput="renderMyPositionResult()" style="width:70px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#4ecca3;font-size:12px;padding:2px 6px;"></label>';
-  html += '<label>基准胜率 <input id="posP0" type="number" min="1" max="99" step="0.01" value="' + myP0.toFixed(2) + '" oninput="renderMyPositionResult()" style="width:70px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#ffd93d;font-size:12px;padding:2px 6px;"> %</label>';
+  html += '<label>注数 N <input id="posN" class="bps-num" type="number" min="1" value="' + myNRec + '" oninput="renderMyPositionResult()" style="width:70px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#e0e0e0;font-size:12px;padding:2px 6px;"></label>';
+  html += '<label>命中数 W <input id="posW" class="bps-num" type="number" min="0" value="' + myWins + '" oninput="renderMyPositionResult()" style="width:70px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#4ecca3;font-size:12px;padding:2px 6px;"></label>';
+  html += '<label>基准胜率 <input id="posP0" class="bps-num" type="number" min="1" max="99" step="0.01" value="' + myP0.toFixed(2) + '" oninput="renderMyPositionResult()" style="width:70px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#ffd93d;font-size:12px;padding:2px 6px;"> %</label>';
   html += '<span style="font-size:10px;color:#666;">基准 = 你的押向组合对应的理论命中率（押庄 50.69% / 押闲 49.31% 加权）</span></div>';
   html += '<div id="posResult"></div>';
   html += '</div>';
