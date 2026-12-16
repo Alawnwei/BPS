@@ -2575,6 +2575,135 @@ test('33.5 会话详情显示 ROI（盈亏/流水）', function() {
 });
 
 // ============================================================
+// Suite 34: 练习发牌明细 + 标准大路视图 + 标准口径三路对照
+// ============================================================
+console.log('--- Suite 34: 发牌明细 + 标准大路/三路对照 ---');
+
+test('34.1 dealPracticeShoe 记录逐张发牌明细（牌面/点数/补牌原因一致）', function() {
+  var sh = dealPracticeShoe(42);
+  assertEquals(sh.hands.length, sh.road.length, 'one detail per hand');
+  var VAL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 0];
+  function val(card) { return VAL[Math.floor(card / 4)]; }
+  var anyThird = false;
+  for (var i = 0; i < sh.hands.length; i++) {
+    var hd = sh.hands[i];
+    assert(hd.pCards.length === 2 || hd.pCards.length === 3, 'player 2/3 cards');
+    assert(hd.bCards.length === 2 || hd.bCards.length === 3, 'banker 2/3 cards');
+    for (var k = 0; k < hd.pCards.length; k++) assert(hd.pCards[k] >= 0 && hd.pCards[k] < 52 && hd.pCards[k] === Math.floor(hd.pCards[k]), 'valid card id');
+    var pSum = 0, bSum = 0;
+    for (var k2 = 0; k2 < hd.pCards.length; k2++) pSum += val(hd.pCards[k2]);
+    for (var k3 = 0; k3 < hd.bCards.length; k3++) bSum += val(hd.bCards[k3]);
+    assertEquals(hd.pt, pSum % 10, 'player point matches cards hand#' + (i + 1));
+    assertEquals(hd.bt, bSum % 10, 'banker point matches cards hand#' + (i + 1));
+    var expOut = (hd.pt === hd.bt) ? 'T' : (hd.bt > hd.pt ? 'B' : 'P');
+    assertEquals(hd.outcome, expOut, 'outcome consistent');
+    assertEquals(hd.outcome, sh.road[i], 'road matches');
+    assert(typeof hd.pReason === 'string' && hd.pReason.length > 0, 'pReason');
+    assert(typeof hd.bReason === 'string' && hd.bReason.length > 0, 'bReason');
+    if (hd.pThird || hd.bThird) anyThird = true;
+  }
+  assert(anyThird, 'at least one hand with third card');
+  // 可复现
+  var sh2 = dealPracticeShoe(42);
+  assertEquals(sh2.hands[0].pCards.join(','), sh.hands[0].pCards.join(','), 'same seed same cards');
+  assertEquals(practiceCardText(0), 'A♠');
+  assertEquals(practiceCardText(51), 'K♦');
+});
+
+test('34.2 practiceStep 记录 detail 并在面板展示发牌明细', function() {
+  resetAll();
+  practiceNewShoe(42);
+  practiceStep(1);
+  var rec0 = _practice.history[0];
+  assert(rec0.detail && rec0.detail.pCards.length >= 2 && rec0.detail.bCards.length >= 2, 'detail attached');
+  var dh = practiceFormatHandDetail(rec0.detail);
+  assert(dh.indexOf('发牌明细') >= 0, 'detail block title');
+  assert(dh.indexOf('闲 ') >= 0 && dh.indexOf('庄 ') >= 0 && dh.indexOf('点') >= 0, 'cards & points lines');
+  assert(/[♠♥♣♦]/.test(dh), 'suit symbols present');
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    renderPracticeModal();
+    assert(cache['modalBody'].innerHTML.indexOf('发牌明细') >= 0, 'modal renders detail block');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+  // 回放历史路单没有发牌明细
+  practiceNewShoeFromRoad(['B', 'P', 'B', 'P'], 'x');
+  practiceStep(1);
+  assertEquals(_practice.history[0].detail, null, 'replay has no card detail');
+  assertEquals(practiceFormatHandDetail(null), '', 'null detail formats empty');
+});
+
+test('34.3 calculateStandardThreeRoads 标准口径（回看 1/2/3 列）', function() {
+  resetAll();
+  var road = ['B', 'B', 'P', 'P', 'P', 'B', 'P', 'B', 'B', 'B']; // 列: BB / PPP / B / P / BBB
+  var std = calculateStandardThreeRoads(road);
+  assertEquals(std.standard, true);
+  assertEquals(std.colCount, 5);
+  assertEquals(std.bigEye.join(''), 'RBBBRBR', 'bigEye marks got ' + std.bigEye.join(''));
+  assertEquals(std.small.join(''), 'BBBR', 'small marks got ' + std.small.join(''));
+  assertEquals(std.cockroach.join(''), 'BRR', 'cockroach marks got ' + std.cockroach.join('')); // 起始列(第4列)第1个不出标记
+  // 数据不足时为空
+  var s0 = calculateStandardThreeRoads(['B', 'P']);
+  assertEquals(s0.bigEye.length, 0);
+  assertEquals(s0.small.length, 0);
+  assertEquals(s0.cockroach.length, 0);
+  var s1 = calculateStandardThreeRoads([]);
+  assertEquals(s1.colCount, 0);
+});
+
+test('34.4 buildBigRoadVisual 标准大路布局（和局标注 + 龙尾）', function() {
+  resetAll();
+  var v = buildBigRoadVisual(['B', 'B', 'T', 'P']);
+  assertEquals(v.cells.length, 3, 'ties do not add cells');
+  assertEquals(v.colsShown, 2);
+  assertEquals(v.cells[0].col, 0); assertEquals(v.cells[0].row, 0); assertEquals(v.cells[0].ties, 0);
+  assertEquals(v.cells[1].col, 0); assertEquals(v.cells[1].row, 1); assertEquals(v.cells[1].ties, 1, 'tie attached to last cell');
+  assertEquals(v.cells[2].col, 1); assertEquals(v.cells[2].row, 0); assertEquals(v.cells[2].outcome, 'P');
+  // 龙尾：7 连庄后转闲 → 第 7 个庄沿第 6 行( row=5 )右延一列，之后闲从第 3 列开始
+  var r2 = ['B', 'B', 'B', 'B', 'B', 'B', 'B', 'P'];
+  var v2 = buildBigRoadVisual(r2);
+  assertEquals(v2.cells.length, 8);
+  assertEquals(v2.cells[6].col, 1); assertEquals(v2.cells[6].row, 5); assertEquals(v2.cells[6].tail, true);
+  assertEquals(v2.cells[7].col, 2); assertEquals(v2.cells[7].row, 0); assertEquals(v2.cells[7].outcome, 'P');
+  assertEquals(v2.colsShown, 3);
+  // 前导和局忽略
+  var v0 = buildBigRoadVisual(['T', 'T', 'B']);
+  assertEquals(v0.cells.length, 1);
+  assertEquals(v0.cells[0].ties, 0);
+  assertEquals(buildBigRoadVisual([]).colsShown, 0);
+});
+
+test('34.5 renderThreeRoadPanel 含标准口径对照 + 路单视图切换入口', function() {
+  resetAll();
+  var out = renderThreeRoadPanel(['B', 'B', 'P', 'P', 'P', 'B', 'P', 'B', 'B', 'B']);
+  assert(out.indexOf('标准口径三路对照') >= 0, 'standard comparison block');
+  assert(out.indexOf('标准规则：回看 1/2/3 列') >= 0, 'rule note');
+  assert(out.indexOf('标准口径标记数：大眼 7 / 小路 4 / 蟑螂 3') >= 0, 'standard counts in note: ' + out.slice(-260));
+  assert(html.indexOf('toggleRoadViewMode()') >= 0 && html.indexOf('视图: 珠盘') >= 0, 'view toggle button');
+  // 切换视图（cached DOM）：bead -> big -> bead
+  state.road = ['B', 'P'];
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    _roadViewMode = 'bead';
+    toggleRoadViewMode();
+    assertEquals(_roadViewMode, 'big');
+    assert(cache['btnRoadView'].textContent.indexOf('大路') >= 0, 'button label big: ' + cache['btnRoadView'].textContent);
+    toggleRoadViewMode();
+    assertEquals(_roadViewMode, 'bead');
+    assert(cache['btnRoadView'].textContent.indexOf('珠盘') >= 0, 'button label bead');
+  } finally {
+    global.document.getElementById = origGet;
+    _roadViewMode = 'bead';
+  }
+  state.road = [];
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

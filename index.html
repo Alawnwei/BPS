@@ -652,6 +652,7 @@ body {
       📊 大路记录
       <span style="font-size:10px;color:#666;font-weight:normal;margin-left:4px;">快捷键 B/P/T · 撤销 U</span>
       <span class="badge" id="roadCount">0 手</span>
+      <button class="btn btn-sm" id="btnRoadView" style="margin-left:8px;font-size:10px;padding:1px 8px;background:#2d2d44;color:#8fb8ff;border:1px solid rgba(57,135,229,0.4);" onclick="toggleRoadViewMode()" title="切换路单视图：珠盘路（按时间顺序）/ 标准大路（连=列·6行·和局标注·龙尾）">视图: 珠盘</button>
     </div>
     <div class="road-col-header" id="roadColHeader"></div>
     <div class="road-board" id="roadBoard"></div>
@@ -6484,6 +6485,89 @@ function analyze() {
 // UI 渲染
 // ============================================================
 
+// ============================================================
+// 标准大路棋盘视图 & 标准口径三路（只读对照）
+// 借 bacc-core-rs / Parlourite 规格 / @haihire 的标准规则：
+//   - 大路：连=列、每列 6 行、和局不新列（附上一结果格）、>6 连「龙尾」沿第 6 行右延
+//   - 衍生路（标准）：回看 k 列（大眼1/小路2/蟑螂3），起始列=k（0-based）跳过该列第 1 个标记；
+//     新列首手 → 比较前 1 列与 k+1 列的逻辑列深（同红异蓝）；
+//     同列延续 → 比较 k 列前同行与上一行的“存在性”是否一致（一致红、不一致蓝）；每手 1 个标记
+// 仅作展示与对照，不参与任何策略信号、仲裁、统计（策略/审计/测试仍用原简化口径）
+// ============================================================
+var _roadViewMode = 'bead';
+
+function toggleRoadViewMode() {
+  _roadViewMode = (_roadViewMode === 'big') ? 'bead' : 'big';
+  var btn = document.getElementById('btnRoadView');
+  if (btn) btn.textContent = '视图: ' + (_roadViewMode === 'big' ? '大路' : '珠盘');
+  renderRoad();
+}
+
+// 标准大路棋盘布局（返回视觉格位；逻辑列深与 buildColumns 一致、不按 6 行拆分）
+function buildBigRoadVisual(road) {
+  var logical = [];
+  var col = null;
+  var lastCell = null;
+  for (var i = 0; i < (road || []).length; i++) {
+    var r = road[i];
+    if (r === 'T') {
+      if (lastCell) lastCell.ties++;
+      continue;
+    }
+    if (r !== 'B' && r !== 'P') continue;
+    if (!col || col.side !== r) {
+      col = { side: r, cells: [] };
+      logical.push(col);
+    }
+    lastCell = { outcome: r, ties: 0 };
+    col.cells.push(lastCell);
+  }
+  var cells = [];
+  var visualCol = 0;
+  for (var ci = 0; ci < logical.length; ci++) {
+    var cellsArr = logical[ci].cells;
+    for (var ri = 0; ri < cellsArr.length; ri++) {
+      var c = cellsArr[ri];
+      if (ri < 6) {
+        cells.push({ outcome: c.outcome, ties: c.ties, col: visualCol, row: ri, tail: false });
+      } else {
+        cells.push({ outcome: c.outcome, ties: c.ties, col: visualCol + (ri - 5), row: 5, tail: true }); // 龙尾
+      }
+    }
+    visualCol += cellsArr.length <= 6 ? 1 : (1 + cellsArr.length - 6);
+  }
+  return { cells: cells, colsShown: visualCol };
+}
+
+// 标准口径三路（只读对照；offset=1/2/3 对应大眼路/小路/蟑螂路）
+function calculateStandardThreeRoads(road) {
+  var cols = buildColumns(road || []); // 逻辑列（和局已滤除、列深不封顶）
+  function build(offset) {
+    var marks = [];
+    var startCol = offset;
+    if (cols.length < startCol + 1) return marks;
+    for (var ci = startCol; ci < cols.length; ci++) {
+      var col = cols[ci];
+      for (var ri = 0; ri < col.length; ri++) {
+        if (ci === startCol && ri === 0) continue; // 起始列第 1 个不出标记
+        if (ri === 0) {
+          var prevDepth = cols[ci - 1].length;
+          var compIdx = ci - offset - 1;
+          var compDepth = compIdx >= 0 ? cols[compIdx].length : 0;
+          marks.push(prevDepth === compDepth ? 'R' : 'B');
+        } else {
+          var compCol = cols[ci - offset] || [];
+          var curExists = ri < compCol.length;
+          var prevExists = (ri - 1) < compCol.length;
+          marks.push(curExists === prevExists ? 'R' : 'B');
+        }
+      }
+    }
+    return marks;
+  }
+  return { bigEye: build(1), small: build(2), cockroach: build(3), colCount: cols.length, standard: true };
+}
+
 function renderRoad() {
   const board = document.getElementById('roadBoard');
   const colHeader = document.getElementById('roadColHeader');
@@ -6517,6 +6601,35 @@ function renderRoad() {
       board.appendChild(cell);
     }
     renderColNums(6);
+    return;
+  }
+  if (_roadViewMode === 'big') {
+    // 标准大路视图：连=列 · 每列 6 行 · 和局附在最后一个结果格上 · 7 连以上龙尾沿第 6 行右延
+    var bigVis = buildBigRoadVisual(r);
+    var shownCols = Math.max(bigVis.colsShown, 6);
+    board.style.display = 'grid';
+    board.style.gridTemplateRows = 'repeat(6, 28px)';
+    board.style.gridTemplateColumns = 'repeat(' + shownCols + ', 28px)';
+    board.style.gridAutoFlow = 'row';
+    board.style.gap = '3px';
+    for (var bvi = 0; bvi < bigVis.cells.length; bvi++) {
+      var bc = bigVis.cells[bvi];
+      var bdiv = document.createElement('div');
+      bdiv.className = 'road-cell ' + bc.outcome;
+      bdiv.style.gridColumn = String(bc.col + 1);
+      bdiv.style.gridRow = String(bc.row + 1);
+      bdiv.style.position = 'relative';
+      bdiv.textContent = bc.outcome === 'B' ? '庄' : '闲';
+      if (bc.ties > 0) {
+        var tieBadge = document.createElement('span');
+        tieBadge.textContent = '和' + (bc.ties > 1 ? ('×' + bc.ties) : '');
+        tieBadge.style.cssText = 'position:absolute;top:-4px;right:-4px;font-size:8px;line-height:11px;background:#ffd93d;color:#333;border-radius:6px;padding:0 3px;font-weight:bold;';
+        bdiv.appendChild(tieBadge);
+      }
+      board.appendChild(bdiv);
+    }
+    renderColNums(bigVis.colsShown);
+    document.getElementById('roadCount').textContent = r.length + ' 手';
     return;
   }
   // 传统珠盘路布局：6行×N列，从上到下再从左到右
@@ -8254,6 +8367,15 @@ function renderThreeRoadPanel(road) {
     if (tr.colCount >= 5) availableRoads.push('蟑螂路');
     html += '<div style="font-size:10px;color:#666;margin-top:2px;">📊 可用: ' + availableRoads.join('·') + '（当前' + tr.colCount + '列）</div>';
   }
+  // 标准口径三路只读对照（不影响策略信号与统计；历史审计/测试基于上方简化口径）
+  var stdTr = calculateStandardThreeRoads(road);
+  html += '<div style="margin-top:6px;padding:5px 6px;background:rgba(57,135,229,0.06);border:1px dashed rgba(57,135,229,0.3);border-radius:5px;">';
+  html += '<div style="font-size:10px;font-weight:bold;color:#8fb8ff;margin-bottom:2px;">📐 标准口径三路对照（只读 · 不影响策略/统计）</div>';
+  html += '<div style="font-size:9px;color:#777;margin-bottom:3px;">标准规则：回看 1/2/3 列 · 新列首手比列深、同列延续比逐格存在性 · 每手 1 个标记 · 龙尾按逻辑深度</div>';
+  html += renderThreeRoadsHTML(stdTr);
+  html += '<div style="font-size:9px;color:#666;margin-top:2px;">简化口径标记数：大眼 ' + (tr.bigEye ? tr.bigEye.length : 0) + ' / 小路 ' + (tr.small ? tr.small.length : 0) + ' / 蟑螂 ' + (tr.cockroach ? tr.cockroach.length : 0)
+    + ' · 标准口径标记数：大眼 ' + stdTr.bigEye.length + ' / 小路 ' + stdTr.small.length + ' / 蟑螂 ' + stdTr.cockroach.length + '</div>';
+  html += '</div>';
   html += '</div>';
   return html;
 }
@@ -10878,10 +11000,12 @@ function dealPracticeShoe(seed) {
     : (seed >>> 0);
   var rng = practiceMakeRng(seed);
   var CARD_VALUE = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 0]; // 13 种牌面：A..9, 10/J/Q/K
+  // 牌用 0..51 编码（rank*4 + suit）：8 副 × 52 张 = 416 张，便于记录发牌明细（牌面/花色）
   var shoe = [];
-  for (var r = 0; r < 13; r++) {
-    for (var i = 0; i < 32; i++) shoe.push(r); // 8 副 × 4 张 = 32 张/牌面
+  for (var d = 0; d < 8; d++) {
+    for (var c2 = 0; c2 < 52; c2++) shoe.push(c2);
   }
+  function cVal(cardId) { return CARD_VALUE[Math.floor(cardId / 4)]; }
   for (var si = shoe.length - 1; si > 0; si--) {
     var j = Math.floor(rng() * (si + 1));
     var tmp = shoe[si]; shoe[si] = shoe[j]; shoe[j] = tmp;
@@ -10889,44 +11013,82 @@ function dealPracticeShoe(seed) {
   var pos = 0;
   var road = [];
   var counts = { B: 0, P: 0, T: 0 };
+  var hands = [];
   var CUT = 16;
   while (shoe.length - pos > CUT && shoe.length - pos >= 6) {
     var p1 = shoe[pos], p2 = shoe[pos + 1], b1 = shoe[pos + 2], b2 = shoe[pos + 3];
     pos += 4;
-    var pv = (CARD_VALUE[p1] + CARD_VALUE[p2]) % 10;
-    var bv = (CARD_VALUE[b1] + CARD_VALUE[b2]) % 10;
+    var pv = (cVal(p1) + cVal(p2)) % 10;
+    var bv = (cVal(b1) + cVal(b2)) % 10;
     var pt = pv, bt = bv, p3v = null;
+    var pCards = [p1, p2];
+    var bCards = [b1, b2];
+    var pReason = '例牌停牌';
+    var bReason = '例牌停牌';
     if (pv < 8 && bv < 8) { // 双方均非例牌
       if (pv <= 5) {
-        p3v = CARD_VALUE[shoe[pos]];
+        var p3 = shoe[pos];
         pos++;
+        pCards.push(p3);
+        p3v = cVal(p3);
         pt = (pv + p3v) % 10;
+        pReason = '闲 ' + pv + ' 点补第 3 张';
+      } else {
+        pReason = '闲 ' + pv + ' 点停牌（6/7 点不补）';
       }
       var drawB = false;
-      if (p3v === null) drawB = (bv <= 5);
-      else if (bv <= 2) drawB = true;
-      else if (bv === 3) drawB = (p3v !== 8);
-      else if (bv === 4) drawB = (p3v >= 2 && p3v <= 7);
-      else if (bv === 5) drawB = (p3v >= 4 && p3v <= 7);
-      else if (bv === 6) drawB = (p3v === 6 || p3v === 7);
-      if (drawB) {
-        bt = (bv + CARD_VALUE[shoe[pos]]) % 10;
-        pos++;
+      if (pv >= 6) {
+        drawB = (bv <= 5);
+        bReason = drawB ? ('闲停牌 · 庄 ' + bv + ' 点（0–5 补）') : ('闲停牌 · 庄 ' + bv + ' 点（6/7 停）');
+      } else if (bv <= 2) {
+        drawB = true;
+        bReason = '庄 ' + bv + ' 点必补（0–2）';
+      } else if (bv === 3) {
+        drawB = (p3v !== 8);
+        bReason = drawB ? '庄 3 点补（闲第3张≠8）' : '庄 3 点停（闲第3张=8）';
+      } else if (bv === 4) {
+        drawB = (p3v >= 2 && p3v <= 7);
+        bReason = drawB ? '庄 4 点补（闲第3张 2–7）' : '庄 4 点停（闲第3张 0/1/8/9）';
+      } else if (bv === 5) {
+        drawB = (p3v >= 4 && p3v <= 7);
+        bReason = drawB ? '庄 5 点补（闲第3张 4–7）' : '庄 5 点停（闲第3张 0–3/8/9）';
+      } else if (bv === 6) {
+        drawB = (p3v === 6 || p3v === 7);
+        bReason = drawB ? '庄 6 点补（闲第3张 6/7）' : '庄 6 点停（闲第3张≠6/7）';
+      } else {
+        drawB = false;
+        bReason = '庄 ' + bv + ' 点停牌（7 点）';
       }
+      if (drawB) {
+        var b3 = shoe[pos];
+        pos++;
+        bCards.push(b3);
+        bt = (bv + cVal(b3)) % 10;
+      }
+    } else {
+      pReason = (pv >= 8) ? ('闲 ' + pv + ' 点例牌（8/9 点直接停）') : ('闲 ' + pv + ' 点停牌');
+      bReason = (bv >= 8) ? ('庄 ' + bv + ' 点例牌（8/9 点直接停）') : ('庄 ' + bv + ' 点停牌');
     }
     var out = (pt === bt) ? 'T' : (bt > pt ? 'B' : 'P');
     road.push(out);
     counts[out]++;
+    hands.push({
+      outcome: out, pCards: pCards, bCards: bCards, pt: pt, bt: bt,
+      pReason: pReason, bReason: bReason,
+      pNatural: pv >= 8, bNatural: bv >= 8,
+      pThird: pCards.length === 3, bThird: bCards.length === 3
+    });
   }
-  return { seed: seed, road: road, counts: counts };
+  return { seed: seed, road: road, counts: counts, hands: hands };
 }
 
-function _practiceMakeState(road, counts, seed, sourceLabel) {
+function _practiceMakeState(road, counts, seed, sourceLabel, hands) {
   return {
     seed: (seed === undefined) ? null : seed,
     sourceLabel: sourceLabel || null,
     road: road,
     counts: counts,
+    hands: hands || null,   // 发牌明细（随机靴才有；回放历史路单为 null）
     index: 0,
     userPick: null,
     adviceTotal: 0,
@@ -10943,7 +11105,7 @@ function _practiceMakeState(road, counts, seed, sourceLabel) {
 
 function practiceNewShoe(seed) {
   var sh = dealPracticeShoe(seed);
-  _practice = _practiceMakeState(sh.road, sh.counts, sh.seed, null);
+  _practice = _practiceMakeState(sh.road, sh.counts, sh.seed, null, sh.hands);
   return _practice;
 }
 
@@ -11033,6 +11195,7 @@ function practiceStep(count) {
     if (_practice.index >= _practice.road.length) break;
     var beforeIdx = _practice.index;
     var roadBefore = _practice.road.slice(Math.max(0, beforeIdx - 12), beforeIdx).join('');
+    var handDetail = (_practice.hands && _practice.hands[beforeIdx]) || null;
     var analysis = practiceAnalyze(_practice.road.slice(0, _practice.index));
     var advice = analysis && analysis.betAdvice ? analysis.betAdvice : null;
     var act = (advice && (advice.action === 'B' || advice.action === 'P')) ? advice.action : null;
@@ -11058,7 +11221,8 @@ function practiceStep(count) {
       adviceWin: adviceWin,
       userPick: _practice.userPick,
       userWin: userWin,
-      roadBefore: roadBefore
+      roadBefore: roadBefore,
+      detail: handDetail
     };
     _practice.lastResult = rec;
     _practice.history.push(rec);
@@ -11260,6 +11424,22 @@ function openShoeLibrary() {
   modal.classList.add('show');
 }
 
+function practiceCardText(cardId) {
+  var RN = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+  var SN = ['♠', '♥', '♣', '♦'];
+  return (RN[Math.floor(cardId / 4)] || '?') + (SN[cardId % 4] || '');
+}
+function practiceFormatHandDetail(d) {
+  if (!d) return '';
+  var pTxt = (d.pCards || []).map(practiceCardText).join(' ');
+  var bTxt = (d.bCards || []).map(practiceCardText).join(' ');
+  return '<details style="margin-top:4px;"><summary style="cursor:pointer;color:#8fb8ff;font-size:11px;">🂠 发牌明细（点开看逐张牌与补牌原因）</summary>'
+    + '<div style="font-size:11px;color:#bbb;line-height:1.7;padding:3px 0 0 8px;">'
+    + '闲 ' + pTxt + ' = <b>' + d.pt + '</b> 点（' + chartEscape(d.pReason || '') + '）<br>'
+    + '庄 ' + bTxt + ' = <b>' + d.bt + '</b> 点（' + chartEscape(d.bReason || '') + '）'
+    + '</div></details>';
+}
+
 function openPracticeMode() {
   practiceNewShoe();
   renderPracticeModal();
@@ -11361,6 +11541,7 @@ function renderPracticeModal() {
     else html += ' · 引擎 ' + (lr.outcome === 'T' ? '和局不计' : '观望');
     if (lr.userPick) html += ' · 你猜 ' + (lr.userPick === 'B' ? '庄' : '闲') + '（' + (lr.outcome === 'T' ? '和局不计' : (lr.userWin ? '✅ 命中' : '❌ 未中')) + '）';
     html += '</div>';
+    if (lr.detail) html += practiceFormatHandDetail(lr.detail);
   }
   // 准确率随时间曲线（有历史记录时显示）
   if (p.history && p.history.length > 0) {
