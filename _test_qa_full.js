@@ -2787,6 +2787,195 @@ test('35.4 openBankrollCalc 渲染与交互（预设/自定义）', function() {
 });
 
 // ============================================================
+// Suite 36: MC 资金曲线扇形图（P1-3）+ 「我在这」个人位置卡（P1-4）
+// ============================================================
+console.log('--- Suite 36: MC 扇形图 + 我在这位置卡 ---');
+
+function _suite36BadStr(s) { return /NaN|undefined|Infinity/.test(s); }
+
+test('36.1 buildEquityFanData 核心指标与可复现性', function() {
+  assertEquals(buildEquityFanData([], 100, 200, 50), null);
+  var rets = [];
+  for (var i = 0; i < 60; i++) rets.push(i % 3 === 0 ? 1.0 : (i % 3 === 1 ? 0.95 : -1.0));
+  var f1 = buildEquityFanData(rets, 100, 200, 50);
+  var f2 = buildEquityFanData(rets, 100, 200, 50);
+  assertEquals(f1.p50.join(','), f2.p50.join(','), 'seeded deterministic');
+  assertEquals(f1.finals.join(','), f2.finals.join(','), 'seeded finals deterministic');
+  assertEquals(f1.horizon, 100);
+  assertEquals(f1.p5.length, 100);
+  assertEquals(f1.p95.length, 100);
+  assertEquals(f1.finals.length, 200);
+  for (var t = 0; t < 100; t++) {
+    assert(f1.p5[t] <= f1.p25[t] && f1.p25[t] <= f1.p50[t] && f1.p50[t] <= f1.p75[t] && f1.p75[t] <= f1.p95[t], 'percentile monotonic at t=' + t);
+  }
+  assert(f1.stopProb >= 0 && f1.stopProb <= 1, 'stopProb range');
+  assert(f1.ruinProb >= 0 && f1.ruinProb <= 1, 'ruinProb range');
+  assert(f1.posProb >= 0 && f1.posProb <= 1, 'posProb range');
+  assert(f1.actPct >= 0 && f1.actPct <= 1, 'actPct range: ' + f1.actPct);
+  assertEquals(f1.actualCum.length, 60, 'actual cum length');
+  assert(Math.abs(f1.actFinal - f1.actualCum[59]) < 1e-9, 'actFinal = last cum');
+  // 全输 → 100 手必定触及止损(-20%)并破产；全赢 → 期末必为正
+  var allL = [], allW = [];
+  for (var j = 0; j < 30; j++) { allL.push(-1.0); allW.push(1.0); }
+  var fL = buildEquityFanData(allL, 100, 50, 50);
+  assertEquals(fL.ruinProb, 1, 'all-loss ruin 100%');
+  assertEquals(fL.stopProb, 1, 'all-loss stop 100%');
+  assertEquals(fL.posProb, 0, 'all-loss pos 0%');
+  var fW = buildEquityFanData(allW, 100, 50, 50);
+  assertEquals(fW.posProb, 1, 'all-win pos 100%');
+  assertEquals(fW.ruinProb, 0, 'all-win ruin 0');
+  assertEquals(fW.p50[99], 100, 'all-win median +100');
+});
+
+test('36.2 buildEquityFanSVG 结构与空态', function() {
+  var rets = [];
+  for (var i = 0; i < 40; i++) rets.push(i % 2 === 0 ? 1.0 : -1.0);
+  var f = buildEquityFanData(rets, 100, 100, 50);
+  var svg = buildEquityFanSVG(f);
+  assert(svg.indexOf('<svg') >= 0, 'svg tag');
+  assert(svg.indexOf('bpc-fan95') >= 0 && svg.indexOf('bpc-fan75') >= 0, 'two percentile bands');
+  assert(svg.indexOf('bpc-line"') >= 0, 'median line');
+  assert(svg.indexOf('bpc-line2') >= 0, 'actual line');
+  assert(svg.indexOf('bpc-end') >= 0, 'end dot');
+  assert(svg.indexOf('<title>') >= 0, 'hover titles');
+  assert(!_suite36BadStr(svg), 'no NaN/undefined in svg: ' + svg.match(/.{0,30}(NaN|undefined|Infinity).{0,30}/));
+  assertContains(buildEquityFanSVG(null), 'bpc-empty', 'null -> empty state');
+  // 单点实际收益不应抛错 / 不出现 NaN
+  var svgOne = buildEquityFanSVG(buildEquityFanData([1.0], 100, 20, 50));
+  assert(!_suite36BadStr(svgOne), 'single point svg clean');
+});
+
+test('36.3 buildEquityFanInnerHTML 空态与文案', function() {
+  assertContains(buildEquityFanInnerHTML(null), '样本不足', 'null -> empty');
+  assertContains(buildEquityFanInnerHTML([1, -1, 1, -1, 1, -1, 1, -1, 1]), '样本不足', '<10 -> empty');
+  var rets = [];
+  for (var i = 0; i < 30; i++) rets.push(i % 2 === 0 ? 0.95 : -1.0);
+  var h = buildEquityFanInnerHTML(rets);
+  assert(h.indexOf('期末为正') >= 0, 'pos prob label');
+  assert(h.indexOf('止损') >= 0, 'stop prob label');
+  assert(h.indexOf('破产') >= 0, 'ruin prob label');
+  assert(h.indexOf('分位') >= 0, 'actual percentile label');
+  assert(h.indexOf('实际最近 30 注') >= 0, 'actual slice label');
+  assert(h.indexOf('<svg') >= 0, 'embeds svg');
+  assert(!_suite36BadStr(h), 'no NaN/undefined in inner html');
+});
+
+test('36.4 myPositionCompute 参数校验与显著性判定', function() {
+  assertEquals(myPositionCompute(10, 0, 50), null, 'n=0 invalid');
+  assertEquals(myPositionCompute(11, 10, 50), null, 'w>n invalid');
+  assertEquals(myPositionCompute(5, 10, 0), null, 'p0=0 invalid');
+  assertEquals(myPositionCompute(5, 10, 100), null, 'p0=100 invalid');
+  assertEquals(myPositionCompute(NaN, 10, 50), null, 'NaN invalid');
+  var rSmall = myPositionCompute(10, 20, 50);
+  assert(rSmall.verdict.indexOf('样本不足') >= 0, 'n<30 -> insufficient: ' + rSmall.verdict);
+  var rHigh = myPositionCompute(600, 1000, 50);
+  assert(rHigh.verdict.indexOf('显著高于') >= 0 && rHigh.p < 0.05, 'significantly high: ' + rHigh.verdict + ' p=' + rHigh.p);
+  var rHigh2 = myPositionCompute(600, 1000, 49.31);
+  assert(rHigh2.verdict.indexOf('显著高于') >= 0, 'high vs player benchmark');
+  var rLow = myPositionCompute(400, 1000, 50);
+  assert(rLow.verdict.indexOf('显著低于') >= 0 && rLow.p < 0.05, 'significantly low: ' + rLow.verdict);
+  var rNull = myPositionCompute(500, 1000, 50);
+  assert(rNull.verdict.indexOf('无显著差异') >= 0, '500/1000 no diff: ' + rNull.verdict);
+  var rNear = myPositionCompute(510, 1000, 50);
+  assert(rNear.verdict.indexOf('无显著差异') >= 0, '51% vs 50% no diff: ' + rNear.verdict);
+  var rB = myPositionCompute(520, 1000, 51.28);
+  assert(rB.verdict.indexOf('无显著差异') >= 0, 'banker breakeven no diff: ' + rB.verdict);
+});
+
+test('36.5 myPositionCompute 置信区间 / 波动带 / z 方向', function() {
+  var rHigh = myPositionCompute(600, 1000, 50);
+  var rLow = myPositionCompute(400, 1000, 50);
+  assert(rHigh.ciLo >= 0 && rHigh.ciHi <= 1, 'CI within [0,1]');
+  assert(rHigh.ciLo < rHigh.hit && rHigh.hit < rHigh.ciHi, 'hit within CI');
+  assert(rHigh.nullLo >= 0 && rHigh.nullHi <= 100, 'null band within [0,100]');
+  assert(rHigh.nullLo <= 50 && rHigh.nullHi >= 50, 'null band covers p0');
+  assert(rHigh.z > 0 && rLow.z < 0, 'z sign follows direction');
+  assert(Math.abs(rHigh.hit - 0.6) < 1e-12, 'hit = 0.6');
+  assert(Math.abs(rHigh.z - 0.1 / Math.sqrt(0.25 / 1000)) < 1e-9, 'z formula');
+});
+
+test('36.6 buildMyPositionSVG 结构与边界输入', function() {
+  var res = myPositionCompute(600, 1000, 50.69);
+  var svg = buildMyPositionSVG(res);
+  assert(svg.indexOf('<svg') >= 0, 'svg tag');
+  assert(svg.indexOf('bpc-nullband') >= 0, 'null band rect');
+  assert(svg.indexOf('你：') >= 0, 'your label');
+  assert(svg.indexOf('基准') >= 0, 'baseline label');
+  assert(svg.indexOf('随机波动') >= 0, 'null band label');
+  assert(svg.indexOf('<title>') >= 0, 'hover title');
+  assert(!_suite36BadStr(svg), 'no NaN/undefined: ' + svg.match(/.{0,30}(NaN|undefined|Infinity).{0,30}/));
+  var edge0 = myPositionCompute(0, 1000, 50);
+  var edge1 = myPositionCompute(1000, 1000, 50);
+  var edgeP = myPositionCompute(1, 2, 99.5);
+  assert(!_suite36BadStr(buildMyPositionSVG(edge0)), '0 wins svg clean');
+  assert(!_suite36BadStr(buildMyPositionSVG(edge1)), 'all wins svg clean');
+  assert(!_suite36BadStr(buildMyPositionSVG(edgeP)), 'p0=99.5 svg clean');
+});
+
+test('36.7 renderMyPositionResult 渲染与无效输入提示', function() {
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    cache['posN'] = mkEl(); cache['posN'].value = '1000';
+    cache['posW'] = mkEl(); cache['posW'].value = '600';
+    cache['posP0'] = mkEl(); cache['posP0'].value = '50.69';
+    renderMyPositionResult();
+    var out = cache['posResult'].innerHTML;
+    assert(out.indexOf('显著高于') >= 0, 'verdict rendered');
+    assert(out.indexOf('95% CI') >= 0 && out.indexOf('精确二项 p') >= 0, 'metric cards');
+    assert(out.indexOf('对照盈亏平衡线') >= 0, 'breakeven line comparison');
+    assert(!_suite36BadStr(out), 'no NaN/undefined in render');
+    cache['posN'].value = '0';
+    renderMyPositionResult();
+    assertContains(cache['posResult'].innerHTML, '请填写有效参数', 'invalid input hint');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+});
+
+test('36.8 openReview 集成扇形图与「我在这」卡（含空态与默认值）', function() {
+  resetAll();
+  state.completedSessions = [{
+    startTime: 1, endTime: 2, road: ['B', 'P'], profitLoss: 50, isLiveMode: true, preloadCount: 0,
+    sessionLog: [
+      { isPreload: false, actualResult: 'B', profitImpact: 95, recommendation: { strategy: '策略X', action: 'B' } },
+      { isPreload: false, actualResult: 'P', profitImpact: -45, recommendation: { strategy: '策略X', action: 'P' } }
+    ],
+    sessionStats: { roundsPlayed: 2, roundsWon: 1, roundsLost: 1, roundsTied: 0, strategyStats: {}, profitLoss: 50 },
+    chaseStats: {}, initCapital: 10000, finalCapital: 10050
+  }];
+  state.sessionLog = []; state.road = [];
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    openReview();
+    var body = cache['modalBody'].innerHTML;
+    assert(body.indexOf('蒙特卡洛资金曲线扇形图') >= 0, 'fan card title');
+    assert(body.indexOf('我在这') >= 0, 'my position card title');
+    assert(body.indexOf('样本不足') >= 0, '2 logs -> fan empty state');
+    assert(!_suite36BadStr(body), 'no NaN/undefined in modal');
+    // 12 条推荐日志 → 扇形图出图 + 位置卡默认值填入 12/12
+    var logs = [];
+    for (var q = 0; q < 12; q++) logs.push({ isPreload: false, actualResult: q % 2 ? 'P' : 'B', profitImpact: q % 2 ? 100 : -100, recommendation: { strategy: 'S1', action: q % 2 ? 'P' : 'B' } });
+    state.completedSessions[0].sessionLog = logs;
+    cache['modalBody'].innerHTML = '';
+    openReview();
+    var body2 = cache['modalBody'].innerHTML;
+    assert(body2.indexOf('期末为正') >= 0, 'fan stats rendered');
+    assert(body2.indexOf('位于模拟期末分布的') >= 0, 'actual percentile rendered');
+    assert(/id="posN"[^>]*value="12"/.test(body2), 'posN default 12');
+    assert(/id="posW"[^>]*value="12"/.test(body2), 'posW default 12');
+    assert(/id="posP0"[^>]*value="50\.00"/.test(body2), 'posP0 default 50.00');
+    assert(!_suite36BadStr(body2), 'no NaN/undefined with data: ' + body2.match(/.{0,30}(NaN|undefined|Infinity).{0,30}/));
+  } finally {
+    global.document.getElementById = origGet;
+    state.completedSessions = [];
+  }
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

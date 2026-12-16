@@ -605,6 +605,9 @@ body {
 .bpc-dot { fill: var(--chart-s1); stroke: var(--chart-surface); stroke-width: 2; }
 .bpc-line2 { fill: none; stroke: var(--chart-s2); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .bpc-dot2 { fill: var(--chart-s2); stroke: var(--chart-surface); stroke-width: 2; }
+.bpc-fan95 { fill: var(--chart-s1); opacity: 0.12; }
+.bpc-fan75 { fill: var(--chart-s1); opacity: 0.22; }
+.bpc-nullband { fill: var(--chart-s1); opacity: 0.12; }
 .bpc-hit { fill: transparent; }
 .bpc-card-title { font-size: 11px; font-weight: bold; color: var(--chart-ink2); margin: 0 0 4px 0; }
 .bpc-empty { font-size: 11px; color: var(--chart-muted); padding: 10px 0; text-align: center; }
@@ -11958,6 +11961,244 @@ function buildStrategySparklineCardsHTML() {
   return html;
 }
 
+// ============================================================
+// P1-3：蒙特卡洛资金曲线扇形图（借 edge-spectrum Action 4.2 思路）
+// 平注 1 单位 · 初始 50 单位 · 100 手 · 200 次 seeded 重采样（seed 固定，图表稳定）
+// 显示 5–95 / 25–75 分位带 + 中位线 + 「实际最近 N 注」曲线（橙），
+// 并给出 期末为正 / 触及 -20% 止损 / 破产 概率，以及实际期末值在模拟分布中的分位
+// ============================================================
+function buildEquityFanData(unitReturns, horizon, sims, bankroll) {
+  var n = unitReturns.length;
+  if (!n) return null;
+  var rng = practiceMakeRng(20261217);
+  var lists = [];
+  for (var t = 0; t < horizon; t++) lists.push([]);
+  var finals = [];
+  var stopCount = 0, ruinCount = 0, posEnd = 0;
+  for (var s = 0; s < sims; s++) {
+    var eq = bankroll;
+    var minEq = bankroll;
+    for (var t2 = 0; t2 < horizon; t2++) {
+      eq += unitReturns[Math.floor(rng() * n)];
+      if (eq < minEq) minEq = eq;
+      lists[t2].push(eq - bankroll);
+    }
+    finals.push(eq - bankroll);
+    if (minEq <= bankroll * 0.8) stopCount++;
+    if (minEq <= 0) ruinCount++;
+    if (eq > bankroll) posEnd++;
+  }
+  var p5 = [], p25 = [], p50 = [], p75 = [], p95 = [];
+  for (var t3 = 0; t3 < horizon; t3++) {
+    var arr = lists[t3].slice().sort(function(a, b) { return a - b; });
+    p5.push(arr[Math.floor((sims - 1) * 0.05)]);
+    p25.push(arr[Math.floor((sims - 1) * 0.25)]);
+    p50.push(arr[Math.floor((sims - 1) * 0.50)]);
+    p75.push(arr[Math.floor((sims - 1) * 0.75)]);
+    p95.push(arr[Math.floor((sims - 1) * 0.95)]);
+  }
+  finals.sort(function(a, b) { return a - b; });
+  var actSlice = unitReturns.slice(-Math.min(horizon, n));
+  var actualCum = [];
+  var acc = 0;
+  for (var a = 0; a < actSlice.length; a++) {
+    acc += actSlice[a];
+    actualCum.push(acc);
+  }
+  var actFinal = actualCum.length ? actualCum[actualCum.length - 1] : 0;
+  var below = 0;
+  for (var f2 = 0; f2 < finals.length; f2++) if (finals[f2] <= actFinal) below++;
+  return {
+    horizon: horizon, sims: sims, bankroll: bankroll,
+    p5: p5, p25: p25, p50: p50, p75: p75, p95: p95,
+    finals: finals, actualCum: actualCum, actFinal: actFinal,
+    actPct: below / finals.length,
+    stopProb: stopCount / sims, ruinProb: ruinCount / sims,
+    posProb: posEnd / sims
+  };
+}
+
+function buildEquityFanSVG(fan) {
+  if (!fan) return '<div class="bpc-empty">实战推荐样本不足（至少 10 注）</div>';
+  var H = fan.horizon;
+  var W = 640, Hh = 190, padL = 46, padR = 46, padT = 12, padB = 24;
+  var pw = W - padL - padR, ph = Hh - padT - padB;
+  var minV = 0, maxV = 0;
+  for (var i = 0; i < H; i++) {
+    if (fan.p5[i] < minV) minV = fan.p5[i];
+    if (fan.p95[i] > maxV) maxV = fan.p95[i];
+  }
+  for (var a = 0; a < fan.actualCum.length; a++) {
+    if (fan.actualCum[a] < minV) minV = fan.actualCum[a];
+    if (fan.actualCum[a] > maxV) maxV = fan.actualCum[a];
+  }
+  if (maxV === minV) { maxV += 1; minV -= 1; }
+  var pad = (maxV - minV) * 0.06;
+  minV -= pad; maxV += pad;
+  var span = maxV - minV;
+  function xAt(step) { return padL + (step / H) * pw; }
+  function yAt(v) { return padT + (1 - (v - minV) / span) * ph; }
+  function bandPath(lo, hi) {
+    var d = [];
+    for (var t = 0; t < H; t++) d.push((t === 0 ? 'M' : 'L') + xAt(t + 1).toFixed(1) + ',' + yAt(hi[t]).toFixed(1));
+    for (var t2 = H - 1; t2 >= 0; t2--) d.push('L' + xAt(t2 + 1).toFixed(1) + ',' + yAt(lo[t2]).toFixed(1));
+    return d.join(' ') + ' Z';
+  }
+  function linePath(arr) {
+    var d = ['M' + xAt(0).toFixed(1) + ',' + yAt(0).toFixed(1)];
+    for (var t = 0; t < arr.length; t++) d.push('L' + xAt(t + 1).toFixed(1) + ',' + yAt(arr[t]).toFixed(1));
+    return d.join(' ');
+  }
+  var svg = '<svg viewBox="0 0 ' + W + ' ' + Hh + '" role="img" aria-label="蒙特卡洛资金曲线扇形图">';
+  var ticks = [];
+  if (maxV > 0) ticks.push(maxV);
+  ticks.push(0);
+  if (minV < 0) ticks.push(minV);
+  for (var tk = 0; tk < ticks.length; tk++) {
+    var ty = yAt(Math.max(minV, Math.min(maxV, ticks[tk])));
+    svg += '<line class="' + (ticks[tk] === 0 ? 'bpc-zero' : 'bpc-grid') + '" x1="' + padL + '" y1="' + ty.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + ty.toFixed(1) + '"></line>';
+    svg += '<text class="bpc-tick" x="' + (padL - 6) + '" y="' + (ty + 3).toFixed(1) + '" text-anchor="end">' + fmtChartSigned(ticks[tk]) + '</text>';
+  }
+  svg += '<path class="bpc-fan95" d="' + bandPath(fan.p5, fan.p95) + '"></path>';
+  svg += '<path class="bpc-fan75" d="' + bandPath(fan.p25, fan.p75) + '"></path>';
+  svg += '<path class="bpc-line" d="' + linePath(fan.p50) + '"></path>';
+  if (fan.actualCum.length >= 2) {
+    var pts = [];
+    for (var c = 0; c < fan.actualCum.length; c++) pts.push(xAt(c + 1).toFixed(1) + ',' + yAt(fan.actualCum[c]).toFixed(1));
+    svg += '<path class="bpc-line2" d="M' + xAt(0).toFixed(1) + ',' + yAt(0).toFixed(1) + ' L' + pts.join(' L') + '"></path>';
+    var lastIdx = fan.actualCum.length - 1;
+    svg += '<circle class="bpc-dot2" cx="' + xAt(lastIdx + 1).toFixed(1) + '" cy="' + yAt(fan.actualCum[lastIdx]).toFixed(1) + '" r="4"></circle>';
+  }
+  svg += '<circle class="bpc-end" cx="' + xAt(H).toFixed(1) + '" cy="' + yAt(fan.p50[H - 1]).toFixed(1) + '" r="4"></circle>';
+  var nSeg = 10;
+  for (var sg = 0; sg < nSeg; sg++) {
+    var t0 = Math.floor(sg * H / nSeg) + 1;
+    var t1 = Math.min(H, Math.ceil((sg + 1) * H / nSeg));
+    var tip = '第 ' + t0 + '-' + t1 + ' 手 · P5 ' + fan.p5[t1 - 1].toFixed(1) + ' / P50 ' + fan.p50[t1 - 1].toFixed(1) + ' / P95 ' + fan.p95[t1 - 1].toFixed(1);
+    if (t1 <= fan.actualCum.length) tip += ' · 实际 ' + (fan.actualCum[t1 - 1] >= 0 ? '+' : '') + fan.actualCum[t1 - 1].toFixed(1);
+    var sx = xAt(t0 - 1);
+    svg += '<rect class="bpc-hit" x="' + sx.toFixed(1) + '" y="' + padT + '" width="' + (xAt(t1) - sx).toFixed(1) + '" height="' + ph + '"><title>' + tip + '</title></rect>';
+  }
+  svg += '<text class="bpc-tick" x="' + padL + '" y="' + (Hh - 6) + '">第1手</text>';
+  svg += '<text class="bpc-tick" x="' + (padL + pw / 2).toFixed(1) + '" y="' + (Hh - 6) + '" text-anchor="middle">第' + Math.ceil(H / 2) + '手</text>';
+  svg += '<text class="bpc-tick" x="' + (W - padR) + '" y="' + (Hh - 6) + '" text-anchor="end">第' + H + '手</text>';
+  svg += '</svg>';
+  return svg;
+}
+
+function buildEquityFanInnerHTML(unitReturns) {
+  if (!unitReturns || unitReturns.length < 10) return '<div class="bpc-empty">实战推荐样本不足（至少 10 注），无法绘制扇形图</div>';
+  var fan = buildEquityFanData(unitReturns, 100, 200, 50);
+  var html = '';
+  html += '<div style="font-size:10px;color:var(--chart-ink2);margin-bottom:4px;line-height:1.8;">'
+    + '<span style="display:inline-block;width:14px;height:2px;background:var(--chart-s1);vertical-align:middle;margin-right:4px;"></span>模拟中位 '
+    + '<span style="display:inline-block;width:12px;height:8px;background:var(--chart-s1);opacity:0.22;vertical-align:middle;margin:0 4px 0 12px;"></span>P25–P75 '
+    + '<span style="display:inline-block;width:12px;height:8px;background:var(--chart-s1);opacity:0.12;vertical-align:middle;margin:0 4px 0 12px;"></span>P5–P95 '
+    + '<span style="display:inline-block;width:14px;height:2px;background:var(--chart-s2);vertical-align:middle;margin:0 4px 0 12px;"></span>实际最近 ' + fan.actualCum.length + ' 注</div>';
+  html += buildEquityFanSVG(fan);
+  html += '<div style="font-size:10px;color:#aaa;margin-top:4px;line-height:1.7;">'
+    + '模拟（200 次 · seed 固定）：期末为正 <b>' + (fan.posProb * 100).toFixed(1) + '%</b> · 触及 -20% 止损 <b>' + (fan.stopProb * 100).toFixed(1) + '%</b> · 破产 <b>' + (fan.ruinProb * 100).toFixed(1) + '%</b>'
+    + ' ｜ 实际最近 ' + fan.actualCum.length + ' 注累计 <b style="color:' + (fan.actFinal >= 0 ? '#4ecca3' : '#e94560') + ';">' + fmtChartSigned(fan.actFinal) + '</b> 单位'
+    + '（位于模拟期末分布的 <b>' + (fan.actPct * 100).toFixed(0) + '%</b> 分位）</div>';
+  return html;
+}
+
+// ============================================================
+// P1-4：「我在这」个人位置卡（借 edge-spectrum "Where do I sit?" 思路）
+// 输入你的注数 N / 命中数 W / 基准胜率 p0% →
+// Wilson 95%CI + 精确二项检验 p + 判定 + 位置示意 SVG（你的点 vs 随机波动带）
+// ============================================================
+function myPositionCompute(wins, n, p0Pct) {
+  wins = Number(wins); n = Number(n); p0Pct = Number(p0Pct);
+  if (!(n > 0) || !(wins >= 0) || wins > n || !(p0Pct > 0) || p0Pct >= 100) return null;
+  var p0 = p0Pct / 100;
+  var hit = wins / n;
+  var ci = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer)
+    ? StatsAnalyzer.calculateConfidenceInterval(wins, n, 0.95)
+    : { lower: 0, upper: 1 };
+  var pv = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer && StatsAnalyzer.exactBinomialTest)
+    ? StatsAnalyzer.exactBinomialTest(wins, n, p0) : 1;
+  var z = (hit - p0) / Math.sqrt(p0 * (1 - p0) / n);
+  var verdict, vColor;
+  if (n < 30) { verdict = '样本不足（N<30），仅供参考'; vColor = '#ffd93d'; }
+  else if (pv < 0.05 && hit > p0) { verdict = '显著高于基准（' + (pv < 0.01 ? 'p<0.01' : 'p<0.05') + '）'; vColor = '#4ecca3'; }
+  else if (pv < 0.05 && hit < p0) { verdict = '显著低于基准（' + (pv < 0.01 ? 'p<0.01' : 'p<0.05') + '）'; vColor = '#e94560'; }
+  else { verdict = '与基准无显著差异（落在随机波动范围内）'; vColor = '#b9c6da'; }
+  var nullHalf = 1.959964 * Math.sqrt(p0 * (1 - p0) / n) * 100;
+  return {
+    wins: wins, n: n, p0: p0, hit: hit, ciLo: ci.lower, ciHi: ci.upper,
+    p: pv, z: z, verdict: verdict, vColor: vColor,
+    nullLo: Math.max(0, p0 * 100 - nullHalf), nullHi: Math.min(100, p0 * 100 + nullHalf)
+  };
+}
+
+function buildMyPositionSVG(res) {
+  var hitPct = res.hit * 100, ciLo = res.ciLo * 100, ciHi = res.ciHi * 100, p0Pct = res.p0 * 100;
+  var lo = Math.min(ciLo, p0Pct, hitPct, res.nullLo);
+  var hi = Math.max(ciHi, p0Pct, hitPct, res.nullHi);
+  var pad = Math.max(1.5, (hi - lo) * 0.25);
+  var vmin = Math.max(0, Math.floor((lo - pad) * 10) / 10);
+  var vmax = Math.min(100, Math.ceil((hi + pad) * 10) / 10);
+  if (vmax - vmin < 6) { vmax = Math.min(100, vmax + 2); vmin = Math.max(0, vmin - 2); }
+  var W = 640, H = 100, padL = 20, padR = 20, axisY = 62;
+  function xAt(v) { return padL + (v - vmin) / (vmax - vmin) * (W - padL - padR); }
+  var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="你的命中率在随机波动区间中的位置">';
+  var bx0 = Math.max(padL, xAt(res.nullLo)), bx1 = Math.min(W - padR, xAt(res.nullHi));
+  svg += '<rect class="bpc-nullband" x="' + bx0.toFixed(1) + '" y="26" width="' + Math.max(2, bx1 - bx0).toFixed(1) + '" height="' + (axisY - 26) + '"></rect>';
+  svg += '<text class="bpc-tick" x="' + ((bx0 + bx1) / 2).toFixed(1) + '" y="20" text-anchor="middle">随机波动 95% 区间 [' + res.nullLo.toFixed(2) + '%, ' + res.nullHi.toFixed(2) + '%]</text>';
+  var px = xAt(p0Pct);
+  svg += '<line class="bpc-axis" x1="' + px.toFixed(1) + '" y1="26" x2="' + px.toFixed(1) + '" y2="' + (axisY + 6) + '"></line>';
+  svg += '<text class="bpc-tick" x="' + px.toFixed(1) + '" y="' + (axisY + 18) + '" text-anchor="middle">基准 ' + p0Pct.toFixed(2) + '%</text>';
+  svg += '<line class="bpc-axis" x1="' + padL + '" y1="' + axisY + '" x2="' + (W - padR) + '" y2="' + axisY + '"></line>';
+  var ticks = 3;
+  for (var i = 0; i <= ticks; i++) {
+    var tv = vmin + (vmax - vmin) * i / ticks;
+    var tx = xAt(tv);
+    svg += '<line class="bpc-grid" x1="' + tx.toFixed(1) + '" y1="' + axisY + '" x2="' + tx.toFixed(1) + '" y2="' + (axisY + 4) + '"></line>';
+    svg += '<text class="bpc-tick" x="' + tx.toFixed(1) + '" y="' + (axisY + 16) + '" text-anchor="middle">' + tv.toFixed(1) + '%</text>';
+  }
+  var wx0 = xAt(Math.max(vmin, ciLo)), wx1 = xAt(Math.min(vmax, ciHi)), wpx = xAt(hitPct);
+  svg += '<line class="bpc-line" x1="' + wx0.toFixed(1) + '" y1="40" x2="' + wx1.toFixed(1) + '" y2="40"></line>';
+  svg += '<line class="bpc-line" x1="' + wx0.toFixed(1) + '" y1="35" x2="' + wx0.toFixed(1) + '" y2="45"></line>';
+  svg += '<line class="bpc-line" x1="' + wx1.toFixed(1) + '" y1="35" x2="' + wx1.toFixed(1) + '" y2="45"></line>';
+  svg += '<circle class="bpc-end" cx="' + wpx.toFixed(1) + '" cy="40" r="5"></circle>';
+  svg += '<text class="bpc-label" x="' + Math.min(Math.max(wpx, padL + 30), W - padR - 30).toFixed(1) + '" y="' + (res.hit >= res.p0 ? 28 : 58) + '" text-anchor="middle">你：' + hitPct.toFixed(1) + '%</text>';
+  svg += '<rect class="bpc-hit" x="0" y="24" width="' + W + '" height="' + (axisY - 24) + '"><title>你的命中率 ' + hitPct.toFixed(2) + '%（' + res.wins + '/' + res.n + '）· 95%CI [' + ciLo.toFixed(1) + '%, ' + ciHi.toFixed(1) + '%] · 基准 ' + p0Pct.toFixed(2) + '%</title></rect>';
+  svg += '</svg>';
+  return svg;
+}
+
+function renderMyPositionResult() {
+  var out = document.getElementById('posResult');
+  if (!out) return;
+  var nIn = document.getElementById('posN');
+  var wIn = document.getElementById('posW');
+  var pIn = document.getElementById('posP0');
+  var r = myPositionCompute(wIn ? wIn.value : NaN, nIn ? nIn.value : NaN, pIn ? pIn.value : NaN);
+  if (!r) {
+    out.innerHTML = '<span style="color:#888;font-size:11px;">请填写有效参数：命中数 0≤W≤N、N>0、0<基准胜率<100</span>';
+    return;
+  }
+  var html = '';
+  html += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;margin-bottom:6px;">';
+  var cards = [
+    ['你的命中率', (r.hit * 100).toFixed(1) + '%', r.hit >= r.p0 ? '#4ecca3' : '#e94560'],
+    ['95% CI', '[' + (r.ciLo * 100).toFixed(1) + '%, ' + (r.ciHi * 100).toFixed(1) + '%]', '#b9c6da'],
+    ['基准', (r.p0 * 100).toFixed(2) + '%', '#b9c6da'],
+    ['差值', ((r.hit - r.p0) * 100 >= 0 ? '+' : '') + ((r.hit - r.p0) * 100).toFixed(2) + 'pp', r.hit >= r.p0 ? '#4ecca3' : '#e94560'],
+    ['精确二项 p', r.p.toFixed(3), r.p < 0.05 ? '#ffd93d' : '#b9c6da']
+  ];
+  for (var i = 0; i < cards.length; i++) {
+    html += '<div style="background:rgba(255,255,255,0.04);border-radius:6px;padding:5px 8px;text-align:center;"><div style="font-size:10px;color:#888;">' + cards[i][0] + '</div><div style="font-size:13px;font-weight:bold;color:' + cards[i][2] + ';">' + cards[i][1] + '</div></div>';
+  }
+  html += '</div>';
+  html += '<div style="font-size:11px;color:' + r.vColor + ';margin-bottom:4px;line-height:1.6;"><b>' + r.verdict + '</b>'
+    + '<span style="color:#888;"> ｜ 对照盈亏平衡线：押闲 50%、押庄含 5% 佣 51.28%；CI 下界 '
+    + ((r.ciLo * 100) >= 51.28 ? '高于押庄盈亏平衡线（样本内跑赢抽水）' : ((r.ciLo * 100) >= 50 ? '高于押闲 50%，但未高于押庄 51.28%' : '低于 50% 盈亏平衡线')) + '</span></div>';
+  html += buildMyPositionSVG(r);
+  out.innerHTML = html;
+}
+
 function openReview() {
   const modal = document.getElementById('modalOverlay');
   document.getElementById('modalTitle').textContent = '📊 复盘分析';
@@ -12055,6 +12296,23 @@ function openReview() {
   }
   html += '</div>';
 
+  // 实战推荐单位收益（平注 1 单位，含庄抽水）——用于 MC 扇形图 & 「我在这」基准
+  var fanReturns = [];
+  var myWins = 0, myBetB = 0, myNRec = 0;
+  for (const log of allLogs) {
+    if (log.isPreload) continue;
+    var fac = log.recommendation;
+    if (!fac || !fac.strategy) continue;
+    if (fac.action !== 'B' && fac.action !== 'P') continue;
+    if (log.actualResult !== 'B' && log.actualResult !== 'P') continue;
+    var fWin = fac.action === log.actualResult;
+    fanReturns.push(fWin ? (log.actualResult === 'B' ? 0.95 : 1.0) : -1.0);
+    myNRec++;
+    if (fac.action === 'B') myBetB++;
+    if (fWin) myWins++;
+  }
+  var myP0 = myNRec > 0 ? ((myBetB * 0.506857 + (myNRec - myBetB) * 0.493143) / myNRec * 100) : 50;
+
   // ---------- 可视化图表（内联 SVG；配色经 dataviz validate_palette 校验） ----------
   html += '<div class="bps-chart" style="background:var(--chart-surface);border-radius:8px;padding:8px 10px;margin-bottom:8px;">';
   html += '<div class="bpc-card-title">📈 全历史资金曲线 <span style="font-weight:normal;color:var(--chart-muted);">（按实战手顺序累计 profitImpact · 悬停分段查看）</span></div>';
@@ -12066,6 +12324,17 @@ function openReview() {
     html += '<div class="bpc-card-title" style="margin-top:10px;">📉 策略近 30 手滚动命中率 <span style="font-weight:normal;color:var(--chart-muted);">（样本量前 6 策略 · 横线=50%）</span></div>';
     html += sparkHtml;
   }
+  html += '<div class="bpc-card-title" style="margin-top:10px;">🎲 蒙特卡洛资金曲线扇形图 <span style="font-weight:normal;color:var(--chart-muted);">（平注 1 单位 · 初始 50 单位 · 100 手 · 200 次 seeded 重采样）</span></div>';
+  html += buildEquityFanInnerHTML(fanReturns);
+  html += '<div id="myPositionCard" style="margin-top:12px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);">';
+  html += '<div class="bpc-card-title">📍 我在这：你的命中率 vs 随机基准 <span style="font-weight:normal;color:var(--chart-muted);">（输入样本，看它落在随机波动区间的哪里）</span></div>';
+  html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px;color:#aaa;margin-bottom:6px;">';
+  html += '<label>注数 N <input id="posN" type="number" min="1" value="' + myNRec + '" oninput="renderMyPositionResult()" style="width:70px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#e0e0e0;font-size:12px;padding:2px 6px;"></label>';
+  html += '<label>命中数 W <input id="posW" type="number" min="0" value="' + myWins + '" oninput="renderMyPositionResult()" style="width:70px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#4ecca3;font-size:12px;padding:2px 6px;"></label>';
+  html += '<label>基准胜率 <input id="posP0" type="number" min="1" max="99" step="0.01" value="' + myP0.toFixed(2) + '" oninput="renderMyPositionResult()" style="width:70px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#ffd93d;font-size:12px;padding:2px 6px;"> %</label>';
+  html += '<span style="font-size:10px;color:#666;">基准 = 你的押向组合对应的理论命中率（押庄 50.69% / 押闲 49.31% 加权）</span></div>';
+  html += '<div id="posResult"></div>';
+  html += '</div>';
   html += '</div>';
 
   // --- 聚合数据：按策略追踪推荐和盈亏 ---
@@ -12669,6 +12938,7 @@ function openReview() {
 
   document.getElementById('modalBody').innerHTML = html;
   modal.classList.add('show');
+  renderMyPositionResult();
   // 延迟填充分枪统计（等DOM渲染完成）
   setTimeout(populateChaseStats, 50);
 }
