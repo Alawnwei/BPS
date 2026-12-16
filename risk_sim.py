@@ -17,7 +17,7 @@ risk_sim.py — 百家乐系统风险与策略显著性分析（离线，仅标�
   5. 统计效能（最小可检测优势）
   6. 数据完整性自动检测
   7. 方法
-  8. 数学基准：6/8 副牌标准补牌规则的理论概率与庄家优势 + 规则变体对照（默认精确枚举，无抽样误差；
+  8. 数学基准：6/8 副牌标准补牌规则的理论概率与庄家优势 + 最终点数分布 + 规则变体对照（默认精确枚举，无抽样误差；
      可用 --shoe-hands N 改用蒙特卡洛模拟交叉验证）
   9. 分层扫描（sweep）：按信心等级 / 注码档位 / 负追枪号 / 双联龙 / 金手指 / 三路结论 / 三路风险等级
      分组输出命中率、Wilson 95%CI、精确二项 p、组内 BH-FDR q、单位均盈
@@ -1186,18 +1186,24 @@ def exact_math_baseline(decks=8):
     for v in range(1, 10):
         base[v] = per_rank
     acc = {'B': 0.0, 'P': 0.0, 'T': 0.0, 'dragon7': 0.0, 'panda8': 0.0, 'bwin6': 0.0}
+    final_pt = {'B': [0.0] * 10, 'P': [0.0] * 10}   # 最终点数分布（庄/闲，占全部手）
+    win_pt = {'B': [0.0] * 10, 'P': [0.0] * 10}     # 庄胜时庄点数 / 闲胜时闲点数（占全部手）
 
     def acc_outcome(q, pt, bt, p_drew, b_drew):
+        final_pt['B'][bt] += q
+        final_pt['P'][pt] += q
         if pt == bt:
             acc['T'] += q
         elif bt > pt:
             acc['B'] += q
+            win_pt['B'][bt] += q
             if b_drew and bt == 7:
                 acc['dragon7'] += q
             if bt == 6:
                 acc['bwin6'] += q
         else:
             acc['P'] += q
+            win_pt['P'][pt] += q
             if p_drew and pt == 8:
                 acc['panda8'] += q
 
@@ -1270,6 +1276,10 @@ def exact_math_baseline(decks=8):
     }
     res = _build_math_result(raw, 'exact')
     res['decks'] = decks
+    res['distributions'] = {
+        'finalB': final_pt['B'], 'finalP': final_pt['P'],
+        'winPointB': win_pt['B'], 'winPointP': win_pt['P'],
+    }
     return res
 
 
@@ -1313,6 +1323,30 @@ def math_variant_lines(variants, heading_prefix='##'):
         '6 副与 8 副的差异很小（庄/闲/和 < 0.08pp；对子差异约 0.9pp）。')
     add('')
     return L
+
+def math_distribution_lines(mb, heading_prefix='###'):
+    """最终点数分布明细（精确枚举；来自 exact_math_baseline 的 distributions）"""
+    dist = mb.get('distributions') if mb else None
+    if not dist:
+        return []
+    decks = mb.get('decks', 8)
+    L = []
+    add = L.append
+    add(f'{heading_prefix} 最终点数分布（{decks} 副牌精确枚举，占全部手比例）')
+    add('')
+    add('| 点数 | 庄最终点数 | 闲最终点数 | 庄胜时庄点数 | 闲胜时闲点数 |')
+    add('|---:|---:|---:|---:|---:|')
+    for pt in range(10):
+        add(f'| {pt} | {fmt_pct(dist["finalB"][pt], 2)} | {fmt_pct(dist["finalP"][pt], 2)} | '
+            f'{fmt_pct(dist["winPointB"][pt], 2)} | {fmt_pct(dist["winPointP"][pt], 2)} |')
+    add('')
+    b6 = dist['winPointB'][6]
+    add(f'> 庄最终点数 0–9 之和 = 100%；庄胜时庄点数之和 = 庄胜率；其中「庄以 6 点获胜」占全部手 {fmt_pct(b6, 2)}'
+        '（Super 6 免佣规则只对这部分降为赔 0.5）。点数分布反映「庄/闲各自最容易停在哪些点」'
+        '（例牌 8/9 点直接停牌，0–5 点更易补牌改变）。')
+    add('')
+    return L
+
 
 def math_baseline_lines(mb, heading_prefix='##'):
     """把数学基准结果渲染成 Markdown 行列表（risk_report §8 与 math_baseline.md 共用）"""
@@ -1362,6 +1396,8 @@ def build_math_baseline_md(mb, args):
     add('- 说明: 本文件由 `risk_sim.py` 自动生成，仅作数学参考，不构成任何投注建议。')
     add('')
     L.extend(math_baseline_lines(mb, '##'))
+    if mb.get('distributions'):
+        L.extend(math_distribution_lines(mb, '##'))
     if mb.get('variants'):
         L.extend(math_variant_lines(mb['variants'], '##'))
     add('## 口径定义')
@@ -1836,6 +1872,8 @@ def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, d
                 '完整内容与口径定义见独立文档 `math_baseline.md`。')
         add('')
         L.extend(math_baseline_lines(math_base, '###'))
+        if math_base.get('distributions'):
+            L.extend(math_distribution_lines(math_base, '###'))
         if math_base.get('variants'):
             L.extend(math_variant_lines(math_base['variants'], '###'))
         add('口径：对子 = 前两张牌牌面完全相同（10/J/Q/K 互不相同）；龙7 = 庄以 3 张牌组成 7 点获胜；'
@@ -1985,6 +2023,8 @@ def main():
         print('数学基准计算中（8/6 副牌精确枚举 + 规则变体）...')
         math_base = exact8
     math_base['variants'] = variants
+    if not math_base.get('distributions'):
+        math_base['distributions'] = exact8.get('distributions')
 
     sims = {
         'flat': flat,
