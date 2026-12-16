@@ -2110,6 +2110,112 @@ test('29.7 openReview/openWallet 集成新模块不抛异常 + CSS 存在', func
 });
 
 // ============================================================
+// Suite 30: 风险配置预设（稳健 / 标准 / 激进）
+// ============================================================
+console.log('--- Suite 30: 风险配置预设 ---');
+
+test('30.1 稳健预设：严止损/限时 + 仅平推类策略 + 日亏 15%', function() {
+  resetAll();
+  state.initCapital = 10000;
+  state.customStrategies = [{ name: '自定义A', direction: 'B', confidence: '中' }];
+  state.strategyEnabled['自定义A'] = true;
+  var ok = applySettingsPreset('conservative', true);
+  assertEquals(ok, true);
+  assertEquals(state.settingsPreset, 'conservative');
+  assertEquals(state.settings.timeLimit, 30);
+  assertEquals(state.settings.stopLossPct, 10);
+  assertEquals(state.settings.stopLossSoftPct, 5);
+  assertEquals(state.settings.takeProfitPct, 20);
+  assertEquals(state.settings.hardLimitLock, true);
+  assertEquals(state.settings.dailyLossLimit, 1500, 'dailyLossLimit = 15% × 10000');
+  assertEquals(state.settings.betSizingMode, 'fixed');
+  assertEquals(state.settings.kellyFraction, 0.10);
+  // 策略：平推类启用；负追/缆式关闭
+  assertEquals(state.strategyEnabled['6点庄补死'], true, 'flat strategy enabled');
+  assertEquals(state.strategyEnabled['长龙回头不过3'], false, '负追 strategy disabled');
+  assertEquals(state.strategyEnabled['排排连高端玩法'], false);
+  assertEquals(state.strategyEnabled['三一式打法'], false);
+  // 自定义策略不受影响
+  assertEquals(state.strategyEnabled['自定义A'], true, 'custom strategy untouched');
+  state.customStrategies = [];
+});
+
+test('30.2 标准预设：默认口径 + 默认关闭三项 + 日亏 30%', function() {
+  resetAll();
+  state.initCapital = 20000;
+  applySettingsPreset('conservative', true);
+  var ok = applySettingsPreset('standard', true);
+  assertEquals(ok, true);
+  assertEquals(state.settingsPreset, 'standard');
+  assertEquals(state.settings.timeLimit, 60);
+  assertEquals(state.settings.stopLossPct, 20);
+  assertEquals(state.settings.takeProfitPct, 30);
+  assertEquals(state.settings.dailyLossLimit, 6000, '30% × 20000');
+  assertEquals(state.strategyEnabled['排排连高端玩法'], false, 'default-disabled kept off');
+  assertEquals(state.strategyEnabled['长龙回头不过3'], false);
+  assertEquals(state.strategyEnabled['三一式打法'], false);
+  assertEquals(state.strategyEnabled['6点庄补死'], true);
+  assertEquals(state.strategyEnabled['追趋势'], true);
+});
+
+test('30.3 激进预设：不限时 + 放宽止损 + 启用全部策略 + 日亏 50%', function() {
+  resetAll();
+  state.initCapital = 10000;
+  applySettingsPreset('conservative', true);
+  var ok = applySettingsPreset('aggressive', true);
+  assertEquals(ok, true);
+  assertEquals(state.settingsPreset, 'aggressive');
+  assertEquals(state.settings.timeLimit, 0);
+  assertEquals(state.settings.stopLossPct, 35);
+  assertEquals(state.settings.takeProfitPct, 50);
+  assertEquals(state.settings.hardLimitLock, true, '硬限仍然锁定');
+  assertEquals(state.settings.dailyLossLimit, 5000, '50% × 10000');
+  assertEquals(state.settings.kellyFraction, 0.33);
+  assertEquals(state.settings.betSizingMode, 'fixed');
+  assertEquals(state.strategyEnabled['排排连高端玩法'], true, 'aggressive enables all');
+  assertEquals(state.strategyEnabled['长龙回头不过3'], true);
+  assertEquals(state.strategyEnabled['三一式打法'], true);
+  var allOn = true;
+  for (var k in STRATEGIES) { if (state.strategyEnabled[k] !== true) allOn = false; }
+  assertEquals(allOn, true, 'all builtin strategies enabled');
+});
+
+test('30.4 未知预设返回 false；手动改设置回到自定义；切换清空负追', function() {
+  resetAll();
+  state.initCapital = 10000;
+  assertEquals(applySettingsPreset('no_such', true), false);
+  assertEquals(state.settingsPreset, null);
+  applySettingsPreset('standard', true);
+  state.chaseState = { strategy: '长龙回头不过3', direction: 'P', gunsUsed: 1, maxGuns: 3 };
+  applySettingsPreset('conservative', true);
+  assertEquals(state.chaseState, null, 'preset switch resets chase');
+  updateSetting('stopLossPct', 15);
+  assertEquals(state.settingsPreset, null, 'manual tweak → custom');
+  assertEquals(state.settings.stopLossPct, 15);
+});
+
+test('30.5 openSettings 渲染预设条（含按钮与当前预设）不抛异常', function() {
+  resetAll();
+  applySettingsPreset('standard', true);
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  var threw = null;
+  try {
+    openSettings();
+  } catch (e) {
+    threw = e;
+  } finally {
+    global.document.getElementById = origGet;
+  }
+  assert(!threw, 'no throw: ' + (threw && threw.stack));
+  assert(html.indexOf('applySettingsPreset') >= 0, 'preset function in page');
+  assert(html.indexOf('⚡ 风险预设') >= 0, 'preset bar label');
+  assert(html.indexOf('🛡️ 稳健') >= 0 && html.indexOf('⚖️ 标准') >= 0 && html.indexOf('🔥 激进') >= 0, 'three preset buttons');
+  assert(html.indexOf('state.settingsPreset') >= 0, 'preset state tracked');
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

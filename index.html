@@ -1587,6 +1587,7 @@ function initState() {
     state.lastDecisionTrace = state.lastDecisionTrace || null;
     state.tieStats = state.tieStats || { afterTieFollows: 0, afterTieReverses: 0, totalTies: 0 };
     state._fileStorageEnabled = state._fileStorageEnabled || false;
+    state.settingsPreset = state.settingsPreset || null; // 最近套用的风险预设（conservative/standard/aggressive/null=自定义）
       state._obsAutoBackup = state._obsAutoBackup !== false;
       state._renderScheduled = false;
       state.observationMode = state.observationMode || false;
@@ -1683,6 +1684,7 @@ function initState() {
       currentBetOverride: 0,
       _bustAlertShown: false,
       _fileStorageEnabled: false,
+      settingsPreset: null,
       lastDecisionTrace: null,
       tieStats: { afterTieFollows: 0, afterTieReverses: 0, totalTies: 0 },
       observationMode: false,
@@ -1707,6 +1709,7 @@ function initState() {
   if (state.walletSettings.rebateMode !== 'loss') state.walletSettings.rebateMode = 'flow'; // flow=按流水 / loss=按净输
   if (typeof state.walletSettings.rebateRate !== 'number' || isNaN(state.walletSettings.rebateRate)) state.walletSettings.rebateRate = 0; // %
   state.walletSeq = state.walletSeq || 0;
+  if (state.settingsPreset === undefined) state.settingsPreset = null; // 兼容旧存档
 }
 
 // ============================================================
@@ -12479,6 +12482,88 @@ function clearTestProfit() {
 // 设置面板
 // ============================================================
 
+// ============================================================
+// 风险配置预设（稳健 / 标准 / 激进）
+// 灵感来自 Jer-B/baccarat_solver 的 beginner / advanced / pro 预设：
+// 一键套用 时间/盈亏限制 + 注码模式 + 策略启停 + 日亏损上限；
+// 只改设置，不动路单/历史会话/钱包；套用后仍可手动微调（改任意设置即回到「自定义」）。
+// ============================================================
+const DEFAULT_DISABLED_STRATEGIES = ['排排连高端玩法', '长龙回头不过3', '三一式打法'];
+const RISK_PRESETS = {
+  conservative: {
+    key: 'conservative',
+    label: '🛡️ 稳健',
+    desc: '严控时间与止损 · 仅保留平推类策略（关闭全部负追/缆式）· 日亏上限 15% · 硬限自动锁定',
+    dailyLossLimitRatio: 0.15,
+    strategyMode: 'conservative',
+    settings: {
+      timeLimit: 30, warningTime: 5, breakInterval: 10, breakDuration: 10,
+      stopLossPct: 10, stopLossSoftPct: 5, takeProfitPct: 20, takeProfitSoftPct: 10,
+      hardLimitLock: true, betSizingMode: 'fixed', kellyFraction: 0.10,
+      maxSignalAge: 2, overtimeStakeDiscount: 0.5
+    }
+  },
+  standard: {
+    key: 'standard',
+    label: '⚖️ 标准',
+    desc: '系统默认口径 · 策略按默认启停（排排连/长龙回头/三一式关闭）· 日亏上限 30% · 硬限自动锁定',
+    dailyLossLimitRatio: 0.30,
+    strategyMode: 'default',
+    settings: {
+      timeLimit: 60, warningTime: 5, breakInterval: 20, breakDuration: 10,
+      stopLossPct: 20, stopLossSoftPct: 10, takeProfitPct: 30, takeProfitSoftPct: 15,
+      hardLimitLock: true, betSizingMode: 'fixed', kellyFraction: 0.25,
+      maxSignalAge: 3, overtimeStakeDiscount: 0.7
+    }
+  },
+  aggressive: {
+    key: 'aggressive',
+    label: '🔥 激进',
+    desc: '不限时、放宽止损/止盈 · 启用全部策略（含默认关闭的高波动策略）· 日亏上限 50%（硬限仍锁定）',
+    dailyLossLimitRatio: 0.50,
+    strategyMode: 'all',
+    settings: {
+      timeLimit: 0, warningTime: 5, breakInterval: 0, breakDuration: 10,
+      stopLossPct: 35, stopLossSoftPct: 20, takeProfitPct: 50, takeProfitSoftPct: 25,
+      hardLimitLock: true, betSizingMode: 'fixed', kellyFraction: 0.33,
+      maxSignalAge: 5, overtimeStakeDiscount: 0.8
+    }
+  }
+};
+
+function applySettingsPreset(key, skipConfirm) {
+  var p = RISK_PRESETS[key];
+  if (!p) return false;
+  if (!skipConfirm) {
+    var msg = '套用「' + p.label + '」预设？\n\n' + p.desc +
+      '\n\n将覆盖：时间/盈亏限制、注码模式、策略启停、日亏损上限（= 当前本金 × ' + Math.round(p.dailyLossLimitRatio * 100) + '%）。' +
+      '\n不会改动路单、历史会话与钱包数据，之后可继续手动微调。';
+    if (!confirm(msg)) return false;
+  }
+  var st = p.settings;
+  for (var k in st) {
+    if (st.hasOwnProperty(k)) state.settings[k] = st[k];
+  }
+  state.settings.dailyLossLimit = Math.round((state.initCapital || 10000) * p.dailyLossLimitRatio);
+  // 策略启停（只覆盖内建策略；自定义策略保持原状）
+  for (var name in STRATEGIES) {
+    var entry = STRATEGIES[name];
+    if (p.strategyMode === 'all') {
+      state.strategyEnabled[name] = true;
+    } else if (p.strategyMode === 'conservative') {
+      state.strategyEnabled[name] = (entry.betType === 'flat' || entry.type === '观望' || entry.type === '观望/轻注');
+    } else {
+      state.strategyEnabled[name] = DEFAULT_DISABLED_STRATEGIES.indexOf(name) === -1;
+    }
+  }
+  state.settingsPreset = key;
+  resetChase(); // 切换预设时清空进行中的负追状态，避免旧缆位沿用新规则
+  markSaveNeeded();
+  saveState();
+  renderAll();
+  return true;
+}
+
 function openSettings(presetTab) {
   const modal = document.getElementById('modalOverlay');
   document.getElementById('modalTitle').textContent = '⚙️ 系统设置';
@@ -12492,6 +12577,20 @@ function openSettings(presetTab) {
   html += '<span id="tabMoney" class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="switchSettingTab(\'money\')">💰 盈亏</span>';
   html += '<span id="tabStrategy" class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="switchSettingTab(\'strategy\')">📋 策略</span>';
   html += '<span id="tabData" class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="switchSettingTab(\'data\')">📊 数据</span>';
+  html += '</div>';
+
+  // 风险预设条（始终显示）
+  var curPreset = state.settingsPreset || null;
+  html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;padding:6px 8px;background:rgba(57,135,229,0.07);border:1px solid rgba(57,135,229,0.25);border-radius:6px;font-size:11px;color:#aaa;">';
+  html += '<span style="font-weight:bold;color:#7fb2f0;">⚡ 风险预设</span>';
+  var presetKeys = ['conservative', 'standard', 'aggressive'];
+  for (var pki = 0; pki < presetKeys.length; pki++) {
+    var pk = presetKeys[pki];
+    var pv = RISK_PRESETS[pk];
+    var pActive = curPreset === pk;
+    html += '<button class="btn btn-sm" style="font-size:11px;padding:2px 8px;background:' + (pActive ? '#3987e5' : '#2d2d44') + ';color:' + (pActive ? '#fff' : '#ccc') + ';" title="' + pv.desc + '" onclick="if(applySettingsPreset(\'' + pk + '\'))openSettings(\'time\')">' + pv.label + (pActive ? ' ✓' : '') + '</button>';
+  }
+  html += '<span style="font-size:10px;color:#666;flex-basis:100%;">' + (curPreset && RISK_PRESETS[curPreset] ? RISK_PRESETS[curPreset].desc : '未套用预设（自定义设置）；点上方按钮一键套用') + '</span>';
   html += '</div>';
 
   // Tab 1: 时间限制
@@ -12999,6 +13098,7 @@ function clearCustomStrategySelection() {
 
 function updateSetting(key, value) {
   state.settings[key] = value;
+  state.settingsPreset = null; // 手动改动任意设置 → 回到「自定义」
   markSaveNeeded();
   markDirty('settings');
 }
