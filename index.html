@@ -625,6 +625,7 @@ body {
     <button class="btn btn-sm" style="background:#0f3a1e;color:#4ecca3;border:1px solid rgba(78,204,163,0.4);" onclick="openWallet()" title="真实钱包 EV 审计：记录你真实下注的金额/桌型/抽水与返水，算每手真实损耗与返水抵扣后 EV">💼 钱包EV</button>
     <button class="btn btn-sm" style="background:#2b1a4a;color:#b48cff;border:1px solid rgba(155,89,182,0.5);" onclick="openPracticeMode()" title="随机靴练习：8 副牌真实发牌规则逐手揭示，练看路/执行；不计入任何统计、不保存">🎲 随机靴练习</button>
     <button class="btn btn-sm" style="background:#1c2b4a;color:#8fb8ff;border:1px solid rgba(57,135,229,0.45);" onclick="openShoeLibrary()" title="靴库：浏览观察靴/历史会话，选一靴回放进练习模式（只读不保存）">🗂 靴库</button>
+    <button class="btn btn-sm" style="background:#1c2b4a;color:#8fb8ff;border:1px solid rgba(57,135,229,0.45);" onclick="openBankrollCalc()" title="凯利 &amp; 资金管理计算器：输入胜率/净赔/资金，算 Kelly、建议注码、每注对数增长率与注码方式对比">🧮 资金计算器</button>
     <button class="btn btn-sm" style="background:#533483;color:#fff;" onclick="openReview()">📊 复盘</button>
     <span style="flex:1;"></span>
     <span id="headerTimer" style="font-size:11px;color:#888;align-self:center;"></span>
@@ -10920,6 +10921,155 @@ function renderWalletZones() {
     }
   }
 }
+// ============================================================
+// 凯利 & 资金管理计算器（借 edge-spectrum 的 Kelly / 注码对比格思路）
+// 输入：胜率 p（按非和局口径）、净赔 b（x:1）、资金、分数凯利比例
+// 输出：EV / 庄家优势 / 盈亏平衡胜率 / Kelly f* / 分数凯利建议注码 /
+//       注码方式对比（不下注·平注·比例·分数凯利·满凯利·马丁）的每注对数增长率 g(f)
+// g(f) = p·ln(1+b·f) + (1−p)·ln(1−f)；EV ≤ 0 时 f*=0，任何正注码长期 g<0
+// ============================================================
+var KELLY_PRESETS = {
+  banker: { label: '押庄（5%佣，理论）', p: 0.506857, b: 0.95 },
+  player: { label: '押闲（理论）', p: 0.493143, b: 1.0 },
+  tie: { label: '和 8:1（理论）', p: 0.095156, b: 8 },
+  dragon7: { label: '龙7 40:1（理论）', p: 0.022534, b: 40 },
+  panda8: { label: '熊8 25:1（理论）', p: 0.034543, b: 25 },
+  custom: { label: '自定义（自己输入 p、b）', p: null, b: null }
+};
+
+function kellyGrowthRate(f, p, b) {
+  // 固定比例 f 下每注的期望对数增长率
+  if (!(f > 0)) return 0.0;
+  if (f >= 1) return -Infinity;
+  return p * Math.log(1 + b * f) + (1 - p) * Math.log(1 - f);
+}
+
+function kellyCalcCompute(pPct, b, capital, fracPct) {
+  var p = Number(pPct) / 100;
+  var odds = Number(b);
+  var cap = Number(capital);
+  var frac = Number(fracPct) / 100;
+  if (!(p > 0) || !(p < 1) || !(odds > 0) || !(cap > 0) || !(frac > 0)) return null;
+  if (frac > 1) frac = 1;
+  var q = 1 - p;
+  var ev = p * odds - q;                    // 每 1 注期望
+  var edge = -ev;                           // 庄家优势（正=玩家亏）
+  var breakeven = 1 / (1 + odds);           // 盈亏平衡胜率
+  var fairPayout = q / p;                   // 公平净赔
+  var fullKelly = (odds * p - q) / odds;    // Kelly 最优比例
+  var feasible = fullKelly > 0;
+  var fKelly = feasible ? fullKelly * frac : 0;
+  var stake = feasible ? Math.floor(cap * fKelly) : 0;
+  var rows = [];
+  function addRow(name, f, note) {
+    rows.push({ name: name, f: f, evPerBet: f * ev, growth: kellyGrowthRate(f, p, odds), note: note || '' });
+  }
+  addRow('不下注', 0, '理性基准（负期望时唯一不亏的选择）');
+  addRow('平注 2% 资金', 0.02, '每手固定押 2%');
+  addRow('固定比例 5%', 0.05, '每手固定押 5%');
+  if (feasible) {
+    addRow('分数凯利 ' + (frac * 100).toFixed(0) + '%（f=' + (fKelly * 100).toFixed(2) + '%）', fKelly, '建议方案');
+    addRow('满凯利（f=' + (fullKelly * 100).toFixed(2) + '%）', fullKelly, '波动/回撤大，实盘通常用 1/4–1/2 凯利');
+  } else {
+    addRow('凯利公式（f*=' + (fullKelly * 100).toFixed(2) + '% ≤ 0 → 0）', 0, '负期望：凯利建议不下注');
+  }
+  return {
+    p: p, b: odds, capital: cap, frac: frac,
+    ev: ev, edge: edge, breakeven: breakeven, fairPayout: fairPayout,
+    fullKelly: fullKelly, feasible: feasible, fKelly: fKelly, stake: stake,
+    rows: rows
+  };
+}
+
+function kellyPresetChange() {
+  var ps = document.getElementById('kcPreset');
+  var pIn = document.getElementById('kcP');
+  var bIn = document.getElementById('kcB');
+  if (!ps || !pIn || !bIn) return;
+  var pr = KELLY_PRESETS[ps.value];
+  if (pr && pr.p !== null) {
+    pIn.value = (pr.p * 100).toFixed(4);
+    bIn.value = pr.b;
+  }
+  renderBankrollCalcResult();
+}
+
+function renderBankrollCalcResult() {
+  var out = document.getElementById('kcResult');
+  if (!out) return;
+  var pIn = document.getElementById('kcP');
+  var bIn = document.getElementById('kcB');
+  var capIn = document.getElementById('kcCapital');
+  var frIn = document.getElementById('kcFrac');
+  var r = kellyCalcCompute(pIn ? pIn.value : NaN, bIn ? bIn.value : NaN, capIn ? capIn.value : NaN, frIn ? frIn.value : 25);
+  if (!r) {
+    out.innerHTML = '<span style="color:#888;">请填写有效参数：0 &lt; 胜率 &lt; 100%、净赔 &gt; 0、资金 &gt; 0</span>';
+    return;
+  }
+  var html = '';
+  var posColor = r.feasible ? '#4ecca3' : '#e94560';
+  html += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:6px;margin-bottom:6px;">';
+  var cards = [
+    ['每注 EV', (r.ev >= 0 ? '+' : '') + (r.ev * 100).toFixed(2) + '%', posColor],
+    ['庄家优势', (r.edge * 100).toFixed(2) + '%', r.edge <= 0 ? '#4ecca3' : '#e94560'],
+    ['盈亏平衡胜率', (r.breakeven * 100).toFixed(2) + '%', '#b9c6da'],
+    ['公平净赔', r.fairPayout.toFixed(2) + ':1', '#b9c6da'],
+    ['Kelly f*', (r.fullKelly * 100).toFixed(2) + '%', posColor],
+    ['建议注码（' + (r.frac * 100).toFixed(0) + '% 凯利）', r.feasible ? Math.round(r.stake).toLocaleString() : '0（不下注）', posColor]
+  ];
+  for (var i = 0; i < cards.length; i++) {
+    html += '<div style="background:rgba(255,255,255,0.04);border-radius:6px;padding:5px 8px;text-align:center;"><div style="font-size:10px;color:#888;">' + cards[i][0] + '</div><div style="font-size:13px;font-weight:bold;color:' + cards[i][2] + ';">' + cards[i][1] + '</div></div>';
+  }
+  html += '</div>';
+  if (!r.feasible) {
+    html += '<div style="margin-bottom:6px;padding:6px 8px;background:rgba(233,69,96,0.1);border:1px solid rgba(233,69,96,0.35);border-radius:6px;font-size:11px;color:#f0a0aa;line-height:1.6;">⚠️ <b>负期望</b>：每注 EV &lt; 0 → Kelly f* = ' + (r.fullKelly * 100).toFixed(2) + '% ≤ 0，<b>理性注码 = 0（不下注）</b>。任何正注码的长期对数增长率都为负（见下表），加注 / 负追只会放大回撤与破产速度。</div>';
+  } else {
+    html += '<div style="margin-bottom:6px;padding:6px 8px;background:rgba(78,204,163,0.08);border:1px solid rgba(78,204,163,0.3);border-radius:6px;font-size:11px;color:#9fe0cc;line-height:1.6;">✅ <b>正期望</b>：满凯利 f* = ' + (r.fullKelly * 100).toFixed(2) + '%，分数凯利（' + (r.frac * 100).toFixed(0) + '%）建议每注押 <b>' + Math.round(r.stake).toLocaleString() + '</b>（' + (r.fKelly * 100).toFixed(2) + '% 资金）。真实牌局赔率/胜率随时变动，务必先确认优势真实存在。</div>';
+  }
+  html += '<table style="width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums;">';
+  html += '<tr style="color:#888;"><td style="padding:2px 4px;">注码方式</td><td style="text-align:right;">每注比例 f</td><td style="text-align:right;">每注期望收益</td><td style="text-align:right;">每注对数增长率 g(f)</td><td style="padding-left:8px;">说明</td></tr>';
+  for (var j = 0; j < r.rows.length; j++) {
+    var row = r.rows[j];
+    var gTxt = (row.growth === -Infinity) ? '-∞' : ((row.growth >= 0 ? '+' : '') + (row.growth * 100).toFixed(3) + '%');
+    var gColor = row.growth > 0 ? '#4ecca3' : (row.growth < 0 ? '#e94560' : '#aaa');
+    html += '<tr style="border-top:1px solid rgba(255,255,255,0.05);color:#bbb;"><td style="padding:2px 4px;">' + row.name + '</td>'
+      + '<td style="text-align:right;">' + (row.f * 100).toFixed(2) + '%</td>'
+      + '<td style="text-align:right;">' + (row.evPerBet >= 0 ? '+' : '') + (row.evPerBet * 100).toFixed(3) + '%</td>'
+      + '<td style="text-align:right;color:' + gColor + ';font-weight:bold;">' + gTxt + '</td>'
+      + '<td style="padding-left:8px;color:#888;font-size:10px;">' + row.note + '</td></tr>';
+  }
+  html += '<tr style="border-top:1px solid rgba(255,255,255,0.05);color:#bbb;"><td style="padding:2px 4px;">马丁 / 负追 1-2-4-8</td><td style="text-align:right;">递增</td><td style="text-align:right;">不改变 EV</td><td style="text-align:right;color:#e94560;font-weight:bold;">放大波动</td><td style="padding-left:8px;color:#888;font-size:10px;">只改变回撤/破产分布（见 risk_sim §3E），不创造优势</td></tr>';
+  html += '</table>';
+  html += '<div style="font-size:10px;color:#666;margin-top:4px;line-height:1.6;">口径：p 为「按非和局计」的命中率（和局退回本金）；g(f) = p·ln(1+b·f) + (1−p)·ln(1−f)，为每注资金的期望对数增长率（长期几何增长率）。EV ≤ 0 时任何 f&gt;0 都满足 g(f)&lt;0。</div>';
+  out.innerHTML = html;
+}
+
+function openBankrollCalc() {
+  var modal = document.getElementById('modalOverlay');
+  document.getElementById('modalTitle').textContent = '🧮 凯利 & 资金管理计算器';
+  var html = '';
+  html += '<div style="margin-bottom:8px;padding:6px 8px;background:rgba(57,135,229,0.08);border:1px solid rgba(57,135,229,0.28);border-radius:8px;font-size:11px;color:#9fb4d0;line-height:1.6;">'
+    + '输入胜率 / 净赔 / 资金 → 计算 Kelly 最优比例、分数凯利建议注码、每注对数增长率与注码方式对比。'
+    + '<br><b style="color:#7fb2f0;">提示：百家乐任何常规投注 EV 都为负，f* 会 ≤ 0 → 计算器会直接告诉你「理性注码 = 0」。</b></div>';
+  html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px;color:#aaa;margin-bottom:8px;">';
+  html += '<select id="kcPreset" onchange="kellyPresetChange()" style="background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#e0e0e0;font-size:12px;padding:3px 6px;">';
+  var pk = ['banker', 'player', 'tie', 'dragon7', 'panda8', 'custom'];
+  for (var i = 0; i < pk.length; i++) {
+    html += '<option value="' + pk[i] + '">' + KELLY_PRESETS[pk[i]].label + '</option>';
+  }
+  html += '</select>';
+  html += '<label>胜率 p <input id="kcP" type="number" min="0.01" max="99.99" step="0.1" value="' + (KELLY_PRESETS.banker.p * 100).toFixed(3) + '" oninput="renderBankrollCalcResult()" style="width:80px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#4ecca3;font-size:12px;padding:3px 6px;"> %</label>';
+  html += '<label>净赔 b <input id="kcB" type="number" min="0.01" step="0.05" value="' + KELLY_PRESETS.banker.b + '" oninput="renderBankrollCalcResult()" style="width:64px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#ffd93d;font-size:12px;padding:3px 6px;"> : 1</label>';
+  html += '<label>资金 <input id="kcCapital" type="number" min="1" step="100" value="' + Math.max(1, Math.round(state.capital || 10000)) + '" oninput="renderBankrollCalcResult()" style="width:90px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#4ecca3;font-size:12px;padding:3px 6px;"></label>';
+  html += '<label>分数凯利 <select id="kcFrac" onchange="renderBankrollCalcResult()" style="background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#e0e0e0;font-size:12px;padding:3px 6px;"><option value="100">100% 满凯利</option><option value="50">50%</option><option value="25" selected>25%（推荐）</option><option value="10">10%</option></select></label>';
+  html += '</div>';
+  html += '<div id="kcResult" style="margin-bottom:8px;"></div>';
+  html += '<div style="text-align:center;"><button class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="closeModal()">关闭</button></div>';
+  document.getElementById('modalBody').innerHTML = html;
+  modal.classList.add('show');
+  renderBankrollCalcResult();
+}
+
 function openWallet() {
   const modal = document.getElementById('modalOverlay');
   document.getElementById('modalTitle').textContent = '💼 真实钱包 EV 审计';

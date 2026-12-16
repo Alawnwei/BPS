@@ -2704,6 +2704,89 @@ test('34.5 renderThreeRoadPanel 含标准口径对照 + 路单视图切换入口
 });
 
 // ============================================================
+// Suite 35: 凯利 & 资金管理计算器（P0-2）
+// ============================================================
+console.log('--- Suite 35: 凯利 & 资金管理计算器 ---');
+
+test('35.1 kellyCalcCompute 理论负期望：押庄/押闲/和 → f*≤0 且建议注码 0', function() {
+  var rB = kellyCalcCompute(0.506857 * 100, 0.95, 10000, 25);
+  assert(rB.feasible === false, 'banker theoretical is -EV');
+  assert(rB.fullKelly < 0, 'banker fullKelly < 0');
+  assertEquals(rB.stake, 0);
+  assert(Math.abs(rB.breakeven - (1 / 1.95)) < 1e-9, 'breakeven 51.28%');
+  assert(Math.abs(rB.ev - (0.506857 * 0.95 - 0.493143)) < 1e-6, 'banker EV');
+  var rP = kellyCalcCompute(0.493143 * 100, 1, 10000, 25);
+  assert(rP.feasible === false && rP.stake === 0 && rP.fullKelly < 0, 'player -EV');
+  var rT = kellyCalcCompute(0.095156 * 100, 8, 10000, 25);
+  assert(rT.feasible === false && Math.abs(rT.ev - (9 * 0.095156 - 1)) < 1e-6, 'tie 8:1 EV');
+  var posRows = rB.rows.filter(function(x) { return x.f > 0; });
+  assert(posRows.length > 0 && posRows.every(function(x) { return x.growth < 0; }), 'all positive stakes negative log-growth');
+  assertEquals(rB.rows[0].growth, 0, 'no-bet growth = 0');
+});
+
+test('35.2 kellyCalcCompute 假设 +EV：Kelly f* 与分数凯利注码', function() {
+  var r = kellyCalcCompute(54, 1, 10000, 25);
+  assert(r.feasible === true, '+EV feasible');
+  assert(Math.abs(r.ev - 0.08) < 1e-9, 'EV = 0.54*1 - 0.46 = 0.08');
+  assert(Math.abs(r.fullKelly - 0.08) < 1e-9, 'full kelly 8%');
+  assert(Math.abs(r.fKelly - 0.02) < 1e-9, 'quarter kelly 2%');
+  assertEquals(r.stake, 200, 'stake = 10000*2% = 200');
+  var fracRow = r.rows.filter(function(x) { return x.name.indexOf('分数凯利') === 0; })[0];
+  assert(fracRow && fracRow.growth > 0, 'fractional kelly growth > 0');
+  var fullRow = r.rows.filter(function(x) { return x.name.indexOf('满凯利') === 0; })[0];
+  assert(fullRow && fullRow.growth > fracRow.growth, 'full kelly growth > fractional');
+  assertEquals(kellyCalcCompute(0, 1, 10000, 25), null);
+  assertEquals(kellyCalcCompute(50, 0, 10000, 25), null);
+});
+
+test('35.3 kellyGrowthRate 基本性质', function() {
+  assertEquals(kellyGrowthRate(0, 0.52, 1), 0);
+  assertEquals(kellyGrowthRate(1, 0.52, 1), -Infinity);
+  assertEquals(kellyGrowthRate(-0.1, 0.52, 1), 0);
+  var g = kellyGrowthRate(0.04, 0.52, 1);
+  assert(g > 0, 'positive growth for +EV at 4%');
+  var expected = 0.52 * Math.log(1.04) + 0.48 * Math.log(0.96);
+  assert(Math.abs(g - expected) < 1e-12, 'g formula');
+  assert(kellyGrowthRate(0.02, 0.49, 1) < 0, 'negative growth for -EV stake');
+});
+
+test('35.4 openBankrollCalc 渲染与交互（预设/自定义）', function() {
+  resetAll();
+  state.capital = 12345;
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    openBankrollCalc();
+    var body = cache['modalBody'].innerHTML;
+    assert(body.indexOf('kcPreset') >= 0 && body.indexOf('kcP') >= 0 && body.indexOf('kcB') >= 0 && body.indexOf('kcCapital') >= 0 && body.indexOf('kcFrac') >= 0, 'form elements');
+    assert(body.indexOf('12345') >= 0, 'capital defaults to state.capital');
+    cache['kcP'] = mkEl(); cache['kcP'].value = (KELLY_PRESETS.banker.p * 100).toFixed(3);
+    cache['kcB'] = mkEl(); cache['kcB'].value = '0.95';
+    cache['kcCapital'] = mkEl(); cache['kcCapital'].value = '10000';
+    cache['kcFrac'] = mkEl(); cache['kcFrac'].value = '25';
+    cache['kcPreset'] = mkEl(); cache['kcPreset'].value = 'banker';
+    renderBankrollCalcResult();
+    var res = cache['kcResult'].innerHTML;
+    assert(res.indexOf('负期望') >= 0 && res.indexOf('理性注码 = 0') >= 0, 'negative EV warning');
+    assert(res.indexOf('每注对数增长率') >= 0, 'growth table');
+    cache['kcPreset'].value = 'tie';
+    kellyPresetChange();
+    assert(Math.abs(parseFloat(cache['kcP'].value) - 9.5156) < 0.01, 'tie p filled: ' + cache['kcP'].value);
+    assert(parseFloat(cache['kcB'].value) === 8, 'tie b filled');
+    cache['kcP'].value = '54'; cache['kcB'].value = '1'; cache['kcCapital'].value = '10000'; cache['kcFrac'].value = '25';
+    renderBankrollCalcResult();
+    var res2 = cache['kcResult'].innerHTML;
+    assert(res2.indexOf('正期望') >= 0, '+EV banner');
+    assert(res2.indexOf('200') >= 0, 'stake 200 shown');
+    assert(res2.indexOf('分数凯利') >= 0, 'fractional kelly row');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+  assert(html.indexOf('openBankrollCalc()') >= 0 && html.indexOf('资金计算器') >= 0, 'toolbar entry');
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');
