@@ -9,10 +9,17 @@ risk_sim.py — 百家乐系统风险与策略显著性分析（离线，仅标�
   3. 蒙特卡洛模拟（bootstrap）：
      A. 平注 1 单位：期末盈亏分位、最大回撤、破产概率、止损触发概率
      B. 真实注码比例（f=betAmount/capital）：期末资金分位、回撤、止损/破产概率
-     C. 负追(1-2-4) 对照模拟
+     C. 会话块 bootstrap
+     D. 负追(1-2-4) 对照模拟
+     E. 系统 19 套缆式（PROGRESSION_REGISTRY）对照模拟
+     F. 观察样本风险指标（profit factor / recovery factor / 方差 / 连败 / 回撤）
   4. 实际盈亏概览
   5. 统计效能（最小可检测优势）
   6. 数据完整性自动检测
+  7. 方法
+  8. 数学基准：8 副牌标准补牌规则的理论概率与庄家优势（默认精确枚举，无抽样误差；
+     可用 --shoe-hands N 改用蒙特卡洛模拟交叉验证）
+     （庄/闲/和/免佣庄/庄对/闲对/Dragon7/Panda8），同时输出独立文档 math_baseline.md
 
 仅用标准库，无第三方依赖。
 用法:
@@ -25,6 +32,7 @@ import json
 import math
 import os
 import random
+import re
 import statistics
 import sys
 from collections import defaultdict
@@ -465,6 +473,572 @@ def sim_progression(p_win, mode, horizon, bankroll, iters, rng):
 
 
 # ============================================================
+# 系统缆式定义（PROGRESSION_REGISTRY 镜像，来源：index.html）
+# ============================================================
+
+PROGRESSIONS_FALLBACK = {
+    '两连孖宝缆': {'mode': 'parlay', 'sequence': [1, 1, 2, 2, 3, 4, 5, 6, 7, 9, 13], 'rules': {'parlayPassTarget': 3}},
+    '四珠路孖宝缆': {'mode': 'parlay', 'sequence': [1, 1, 1, 2, 2, 3, 4, 5, 8, 10], 'rules': {'parlayPassTarget': 2}},
+    '跳龙孖宝缆': {'mode': 'parlay', 'sequence': [1, 2, 3, 4], 'rules': {'parlayPassTarget': 1}},
+    '微笑直缆': {'mode': 'martingale', 'sequence': [1, 2, 4, 8], 'rules': {'maxLossStreak': 4}},
+    '双跳追踪缆': {'mode': 'martingale', 'sequence': [1, 2, 4], 'rules': {}},
+    '三株分割缆': {'mode': 'martingale', 'sequence': [1, 2, 4, 8], 'rules': {}},
+    '庄庄闲控码缆': {'mode': 'martingale', 'sequence': [1, 2, 4], 'rules': {}},
+    '珠盘路直缆': {'mode': 'martingale', 'sequence': [1, 2, 4], 'rules': {}},
+    '三闲打庄缆': {'mode': 'martingale', 'sequence': [1, 1, 3, 6], 'rules': {'maxLossStreak': 4}},
+    '六株路楼梯缆': {'mode': 'stair', 'sequence': [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'rules': {'targetProfit': 5}},
+    '微笑楼梯缆': {'mode': 'stair', 'sequence': [1, 2, 3, 4, 5], 'rules': {'targetProfit': 15}},
+    '天下第一缆': {'mode': 'cycle', 'sequence': [1, 2, 3, 4, 5, 6, 7, 8, 9], 'rules': {'cycleMaxAttempts': 3}},
+    '小三直缆': {'mode': 'martingale', 'sequence': [1, 2, 4], 'rules': {'maxLossStreak': 3}},
+    'M型直缆': {'mode': 'martingale', 'sequence': [1, 3], 'rules': {'maxLossStreak': 2}},
+    '锯齿直缆': {'mode': 'martingale', 'sequence': [1, 2, 4], 'rules': {'maxLossStreak': 3}},
+    '抛物线直缆': {'mode': 'martingale', 'sequence': [1, 2, 4, 8], 'rules': {'maxLossStreak': 4}},
+    '入侵胜进缆': {'mode': 'positive', 'sequence': [1, 3, 2, 4], 'rules': {'completeProfit': 10}},
+    '白路直缆': {'mode': 'martingale', 'sequence': [1, 2, 4], 'rules': {'maxLossStreak': 3}},
+    '1324微笑缆': {'mode': 'positive', 'sequence': [1, 3, 2, 4], 'rules': {'completeProfit': 10}},
+}
+
+MODE_LABEL = {
+    'martingale': '负追（输进层/赢归零）',
+    'stair': '楼梯（赢退1/输进1）',
+    'parlay': '孖宝（两阶段胜进）',
+    'cycle': '循环（每层重试N次）',
+    'positive': '正序胜进',
+}
+
+
+def load_progressions(html_path=None):
+    """优先从同目录 index.html 的 PROGRESSION_REGISTRY 解析缆式定义（与系统保持同步），
+    解析失败则使用内置快照。返回 (progressions_dict, source_desc)。"""
+    if html_path is None:
+        html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'index.html')
+    if html_path and os.path.exists(html_path):
+        try:
+            with open(html_path, 'r', encoding='utf-8') as f:
+                text = f.read()
+            start = text.find('PROGRESSION_REGISTRY = {')
+            end = text.find('\n};', start) if start != -1 else -1
+            if start != -1 and end != -1:
+                block = text[start:end]
+                pat = re.compile(
+                    r"^\s*'([^']+)':\s*\{\s*mode:\s*'([^']+)',\s*sequence:\s*\[([^\]]*)\],\s*"
+                    r"totalRisk:\s*\d+,\s*rules:\s*\{([^}]*)\}", re.M)
+                out = {}
+                for m in pat.finditer(block):
+                    name, mode = m.group(1), m.group(2)
+                    seq = [int(x) for x in m.group(3).split(',') if x.strip()]
+                    rules = {}
+                    for k, v in re.findall(r"(\w+):\s*(-?\d+)", m.group(4)):
+                        rules[k] = int(v)
+                    if seq:
+                        out[name] = {'mode': mode, 'sequence': seq, 'rules': rules}
+                if len(out) >= 10:
+                    return out, f'{os.path.basename(html_path)}（解析到 {len(out)} 套）'
+        except Exception:
+            pass
+    return dict(PROGRESSIONS_FALLBACK), f'内置快照（{len(PROGRESSIONS_FALLBACK)} 套）'
+
+
+def sim_progression_cfg(cfg, p_win, horizon, bankroll, iters, rng):
+    """按系统 ProgressionManager 的状态机模拟一套缆式（固定基码 1 单位）。
+    返回破产概率、期末分位、回撤分位、到达破产中位手数。
+    注：真实系统中基码按资金比例锁定（0.5%–3%）并有单注上限 15%/20%，此处为「固定基码 1 单位」的裸缆对比。"""
+    seq = cfg['sequence']
+    mode = cfg['mode']
+    max_level = len(seq) - 1
+    rules = cfg.get('rules') or {}
+    target_profit = rules.get('targetProfit')
+    parlay_target = rules.get('parlayPassTarget')
+    cycle_max_attempts = rules.get('cycleMaxAttempts') or 3
+
+    finals = []
+    dds = []
+    ruin_hands = []
+    ruin_count = 0
+
+    for _ in range(iters):
+        eq = float(bankroll)
+        peak = eq
+        max_dd = 0.0
+        level = 0
+        phase = 1 if mode == 'parlay' else None
+        cycle_attempt = 1
+        round_profit = 0.0
+        parlay_passes = 0
+        ruined = False
+        for h in range(1, horizon + 1):
+            bet = seq[level] * (2 if (mode == 'parlay' and phase == 2) else 1)
+            if eq < bet:
+                ruined = True
+                ruin_hands.append(h)
+                eq = 0.0
+                break
+            is_win = rng.random() < p_win
+            if mode == 'martingale':
+                if is_win:
+                    round_profit += bet
+                    level = 0
+                else:
+                    round_profit -= bet
+                    if level >= max_level:
+                        level = 0
+                        round_profit = 0.0
+                    else:
+                        level += 1
+            elif mode == 'stair':
+                if is_win:
+                    round_profit += bet
+                    level = max(0, level - 1)
+                    if target_profit and round_profit >= target_profit:
+                        level = 0
+                        round_profit = 0.0
+                else:
+                    round_profit -= bet
+                    if level >= max_level:
+                        level = 0
+                        round_profit = 0.0
+                    else:
+                        level += 1
+            elif mode == 'parlay':
+                if phase == 1:
+                    if is_win:
+                        round_profit += bet
+                        phase = 2
+                    else:
+                        round_profit -= bet
+                        phase = 1
+                        if level >= max_level:
+                            level = 0
+                            round_profit = 0.0
+                        else:
+                            level += 1
+                else:
+                    if is_win:
+                        round_profit += bet  # bet 已翻倍
+                        parlay_passes += 1
+                        level = 0
+                        phase = 1
+                        if parlay_target and parlay_passes >= parlay_target:
+                            round_profit = 0.0
+                    else:
+                        round_profit -= bet
+                        phase = 1
+                        if level >= max_level:
+                            level = 0
+                            round_profit = 0.0
+                        else:
+                            level += 1
+            elif mode == 'cycle':
+                if is_win:
+                    round_profit += bet
+                    if level >= max_level:
+                        level = 0
+                        cycle_attempt = 1
+                        round_profit = 0.0
+                    else:
+                        level += 1
+                        cycle_attempt = 1
+                else:
+                    round_profit -= bet
+                    cycle_attempt += 1
+                    if cycle_attempt > cycle_max_attempts:
+                        if level >= max_level:
+                            level = 0
+                            cycle_attempt = 1
+                            round_profit = 0.0
+                        else:
+                            level += 1
+                            cycle_attempt = 1
+            elif mode == 'positive':
+                if is_win:
+                    round_profit += bet
+                    if level >= max_level:
+                        level = 0
+                        round_profit = 0.0
+                    else:
+                        level += 1
+                else:
+                    round_profit -= bet
+                    level = 0
+            eq += bet if is_win else -bet
+            if eq > peak:
+                peak = eq
+            dd = (peak - eq) / peak if peak > 0 else 1.0
+            if dd > max_dd:
+                max_dd = dd
+            if eq <= 0:
+                ruined = True
+                ruin_hands.append(h)
+                eq = 0.0
+                break
+        if ruined:
+            ruin_count += 1
+        finals.append(eq)
+        dds.append(max_dd)
+
+    finals.sort()
+    dds.sort()
+    ruin_hands.sort()
+    return {
+        'ruin': ruin_count / iters,
+        'p50': percentile(finals, 0.50),
+        'p5': percentile(finals, 0.05),
+        'dd_p50': percentile(dds, 0.50),
+        'dd_p95': percentile(dds, 0.95),
+        'ruin_hand_med': percentile(ruin_hands, 0.50) if ruin_hands else None,
+        'mean_final': sum(finals) / len(finals),
+    }
+
+
+# ============================================================
+# 观察样本风险指标
+# ============================================================
+
+def observed_risk_metrics(unit_returns):
+    """基于观察到的单位收益序列（平注 1 单位，含庄抽水）的风险指标"""
+    n = len(unit_returns)
+    if n == 0:
+        return None
+    wins = [x for x in unit_returns if x > 0]
+    losses = [x for x in unit_returns if x < 0]
+    gross_win = sum(wins)
+    gross_loss = -sum(losses)
+    net = sum(unit_returns)
+    eq = 0.0
+    peak = 0.0
+    max_dd = 0.0
+    peak_at_dd = 0.0
+    trough_at_dd = 0.0
+    max_dd_at = 0
+    for i, x in enumerate(unit_returns, 1):
+        eq += x
+        if eq > peak:
+            peak = eq
+        dd = peak - eq
+        if dd > max_dd:
+            max_dd = dd
+            max_dd_at = i
+            peak_at_dd = peak
+            trough_at_dd = eq
+    streak = 0
+    longest = 0
+    for x in unit_returns:
+        if x < 0:
+            streak += 1
+            if streak > longest:
+                longest = streak
+        else:
+            streak = 0
+    var = statistics.variance(unit_returns) if n > 1 else 0.0
+    return {
+        'n': n,
+        'net': net,
+        'mean': net / n,
+        'gross_win': gross_win,
+        'gross_loss': gross_loss,
+        'profit_factor': (gross_win / gross_loss) if gross_loss > 0 else float('inf'),
+        'max_dd': max_dd,
+        'peak_at_dd': peak_at_dd,
+        'trough_at_dd': trough_at_dd,
+        'max_dd_at': max_dd_at,
+        'recovery_factor': (net / max_dd) if max_dd > 0 else float('inf'),
+        'longest_loss_streak': longest,
+        'variance': var,
+        'std': math.sqrt(var),
+    }
+
+
+# ============================================================
+# 数学基准：8 副牌标准补牌规则模拟（理论概率与庄家优势）
+# ============================================================
+
+def simulate_math_baseline(hands, rng):
+    """8 副牌（416 张）标准补牌规则蒙特卡洛模拟，计算主要投注与边注的理论概率/庄家优势。
+    口径：
+      - 对子：前两张牌牌面完全相同（13 种牌面：A,2..9,10,J,Q,K 互不相同），赔 11:1
+      - Dragon7：庄以 3 张牌组成 7 点获胜，赔 40:1
+      - Panda8：闲以 3 张牌组成 8 点获胜，赔 25:1
+      - 免佣庄（Super 6 / Punto 2000）：庄胜赔 1:1，但庄以 6 点获胜（任意牌数）只赔 0.5
+      - 和局 8:1；庄（标准）赔 0.95；闲赔 1:1
+      - 不模拟切牌丢弃（打满整靴再洗），对概率的影响可忽略
+    """
+    if hands <= 0:
+        return None
+    card_value = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 0]  # 13 种牌面 → 百家乐点数（10/J/Q/K=0）
+    shoe = []
+    for r in range(13):
+        shoe.extend([r] * 32)  # 8 副 × 4 张 = 32 张/牌面
+    deck_size = len(shoe)
+    pos = deck_size
+    dealt = 0
+    counts = {k: 0 for k in ('B', 'P', 'T', 'bPair', 'pPair', 'dragon7', 'panda8', 'bwin6', 'n')}
+    while dealt < hands:
+        if deck_size - pos < 6:
+            rng.shuffle(shoe)
+            pos = 0
+        p1 = shoe[pos]
+        p2 = shoe[pos + 1]
+        b1 = shoe[pos + 2]
+        b2 = shoe[pos + 3]
+        pos += 4
+        pv = (card_value[p1] + card_value[p2]) % 10
+        bv = (card_value[b1] + card_value[b2]) % 10
+        p_pair = (p1 == p2)
+        b_pair = (b1 == b2)
+        pt, bt = pv, bv
+        p_drew = False
+        b_drew = False
+        if pv < 8 and bv < 8:  # 双方均非例牌
+            p3v = None
+            if pv <= 5:
+                p3v = card_value[shoe[pos]]
+                pos += 1
+                p_drew = True
+                pt = (pv + p3v) % 10
+            if not p_drew:
+                if bv <= 5:
+                    bt = (bv + card_value[shoe[pos]]) % 10
+                    pos += 1
+                    b_drew = True
+            else:
+                draw_b = False
+                if bv <= 2:
+                    draw_b = True
+                elif bv == 3:
+                    draw_b = (p3v != 8)
+                elif bv == 4:
+                    draw_b = (2 <= p3v <= 7)
+                elif bv == 5:
+                    draw_b = (4 <= p3v <= 7)
+                elif bv == 6:
+                    draw_b = (p3v == 6 or p3v == 7)
+                if draw_b:
+                    bt = (bv + card_value[shoe[pos]]) % 10
+                    pos += 1
+                    b_drew = True
+        counts['n'] += 1
+        if pt == bt:
+            counts['T'] += 1
+        elif bt > pt:
+            counts['B'] += 1
+        else:
+            counts['P'] += 1
+        if b_pair:
+            counts['bPair'] += 1
+        if p_pair:
+            counts['pPair'] += 1
+        if bt > pt and b_drew and bt == 7:
+            counts['dragon7'] += 1
+        if pt > bt and p_drew and pt == 8:
+            counts['panda8'] += 1
+        if bt > pt and bt == 6:
+            counts['bwin6'] += 1  # 庄以 6 点获胜（任意牌数）→ Super 6 只赔 0.5
+        dealt += 1
+
+    n = counts['n']
+
+    def pr(key):
+        return counts[key] / n
+
+    raw = {k: pr(k) for k in ('B', 'P', 'T', 'bPair', 'pPair', 'dragon7', 'panda8', 'bwin6')}
+    se = 100.0 * math.sqrt(max(raw['B'] * (1 - raw['B']), 0.0001) / n)
+    return _build_math_result(raw, 'monte_carlo', hands=n, se_pct=se)
+
+
+def _build_math_result(raw, method, hands=None, se_pct=0.0):
+    """由原始概率字典组装主注/边注表格行（精确枚举与蒙特卡洛共用）"""
+    pB, pP, pT = raw['B'], raw['P'], raw['T']
+    pBP, pPP = raw['bPair'], raw['pPair']
+    pD7, pP8, pB6 = raw['dragon7'], raw['panda8'], raw['bwin6']
+    main_rows = [
+        {'name': '庄（5% 佣金）', 'payout': '1:0.95', 'prob': pB, 'prob_label': '庄胜（和局退回）',
+         'ev': 0.95 * pB - pP, 'breakeven': 1.0 / 1.95},
+        {'name': '闲', 'payout': '1:1', 'prob': pP, 'prob_label': '闲胜（和局退回）',
+         'ev': pP - pB, 'breakeven': 0.5},
+        {'name': '和', 'payout': '8:1', 'prob': pT, 'prob_label': '和局',
+         'ev': 9.0 * pT - 1.0, 'breakeven': 1.0 / 9.0},
+        {'name': '免佣庄（Super 6：6 点胜赔 0.5）', 'payout': '1:1（庄 6 点胜赔 0.5）', 'prob': pB,
+         'prob_label': '庄胜（其中庄 6 点胜 %.2f%%）' % (pB6 * 100),
+         'ev': pB - pP - 0.5 * pB6, 'breakeven': None},
+    ]
+    side_rows = [
+        {'name': '庄对', 'payout': 11, 'prob': pBP, 'ev': 12.0 * pBP - 1.0, 'breakeven': 1.0 / 12.0},
+        {'name': '闲对', 'payout': 11, 'prob': pPP, 'ev': 12.0 * pPP - 1.0, 'breakeven': 1.0 / 12.0},
+        {'name': '龙 7（Dragon7）', 'payout': 40, 'prob': pD7, 'ev': 41.0 * pD7 - 1.0, 'breakeven': 1.0 / 41.0},
+        {'name': '熊 8（Panda8）', 'payout': 25, 'prob': pP8, 'ev': 26.0 * pP8 - 1.0, 'breakeven': 1.0 / 26.0},
+    ]
+    for r in main_rows:
+        r['house_edge'] = -r['ev']
+    for r in side_rows:
+        r['house_edge'] = -r['ev']
+    return {
+        'method': method,
+        'hands': hands,
+        'se_pct': se_pct,
+        'main': main_rows,
+        'side': side_rows,
+        'raw': raw,
+    }
+
+
+def exact_math_baseline():
+    """8 副牌标准补牌规则的**精确概率**（穷举所有点数组合并按无放回超几何概率加权，非模拟、无抽样误差）。
+    对子概率用解析式：13 × C(32,2) / C(416,2)。其余口径同 simulate_math_baseline。"""
+    base = [0] * 10
+    base[0] = 128
+    for v in range(1, 10):
+        base[v] = 32
+    acc = {'B': 0.0, 'P': 0.0, 'T': 0.0, 'dragon7': 0.0, 'panda8': 0.0, 'bwin6': 0.0}
+
+    def acc_outcome(q, pt, bt, p_drew, b_drew):
+        if pt == bt:
+            acc['T'] += q
+        elif bt > pt:
+            acc['B'] += q
+            if b_drew and bt == 7:
+                acc['dragon7'] += q
+            if bt == 6:
+                acc['bwin6'] += q
+        else:
+            acc['P'] += q
+            if p_drew and pt == 8:
+                acc['panda8'] += q
+
+    cnt = base[:]
+    for p1 in range(10):
+        q1 = cnt[p1] / 416.0
+        if q1 <= 0:
+            continue
+        cnt[p1] -= 1
+        for p2 in range(10):
+            q2 = cnt[p2] / 415.0
+            if q2 <= 0:
+                continue
+            cnt[p2] -= 1
+            pv = (p1 + p2) % 10
+            q12 = q1 * q2
+            for b1 in range(10):
+                q3 = cnt[b1] / 414.0
+                if q3 <= 0:
+                    continue
+                cnt[b1] -= 1
+                for b2 in range(10):
+                    q4 = cnt[b2] / 413.0
+                    if q4 <= 0:
+                        continue
+                    cnt[b2] -= 1
+                    q0 = q12 * q3 * q4
+                    bv = (b1 + b2) % 10
+                    if pv < 8 and bv < 8:
+                        if pv <= 5:
+                            for p3 in range(10):
+                                q5 = cnt[p3] / 412.0
+                                if q5 <= 0:
+                                    continue
+                                cnt[p3] -= 1
+                                pt = (pv + p3) % 10
+                                draw_b = (bv <= 2 or (bv == 3 and p3 != 8) or
+                                          (bv == 4 and 2 <= p3 <= 7) or (bv == 5 and 4 <= p3 <= 7) or
+                                          (bv == 6 and (p3 == 6 or p3 == 7)))
+                                q05 = q0 * q5
+                                if draw_b:
+                                    for b3 in range(10):
+                                        q6 = cnt[b3] / 411.0
+                                        if q6 <= 0:
+                                            continue
+                                        acc_outcome(q05 * q6, pt, (bv + b3) % 10, True, True)
+                                else:
+                                    acc_outcome(q05, pt, bv, True, False)
+                                cnt[p3] += 1
+                        elif bv <= 5:
+                            for b3 in range(10):
+                                q5 = cnt[b3] / 412.0
+                                if q5 <= 0:
+                                    continue
+                                acc_outcome(q0 * q5, pv, (bv + b3) % 10, False, True)
+                        else:
+                            acc_outcome(q0, pv, bv, False, False)
+                    else:
+                        acc_outcome(q0, pv, bv, False, False)
+                    cnt[b2] += 1
+                cnt[b1] += 1
+            cnt[p2] += 1
+        cnt[p1] += 1
+
+    pair_p = 13.0 * (32 * 31 / 2.0) / (416 * 415 / 2.0)
+    raw = {
+        'B': acc['B'], 'P': acc['P'], 'T': acc['T'],
+        'bPair': pair_p, 'pPair': pair_p,
+        'dragon7': acc['dragon7'], 'panda8': acc['panda8'], 'bwin6': acc['bwin6'],
+    }
+    return _build_math_result(raw, 'exact')
+
+
+def math_baseline_lines(mb, heading_prefix='##'):
+    """把数学基准结果渲染成 Markdown 行列表（risk_report §8 与 math_baseline.md 共用）"""
+    L = []
+    add = L.append
+    if mb.get('method') == 'exact':
+        mdesc = '精确枚举 8 副牌全部点数组合，无抽样误差'
+        pcol = '精确概率'
+    else:
+        mdesc = f'模拟 {mb["hands"]:,} 手'
+        pcol = '模拟概率'
+    add(f'{heading_prefix} 主注：理论胜率与庄家优势（8 副牌标准补牌规则 · {mdesc}）')
+    add('')
+    add(f'| 投注 | 赔率 | {pcol} | 每 1 手期望 EV | 庄家优势 | 盈亏平衡胜率 |')
+    add('|---|---|---:|---:|---:|---:|')
+    for r in mb['main']:
+        be = fmt_pct(r['breakeven'], 2) if r['breakeven'] is not None else '—'
+        add(f'| {r["name"]} | {r["payout"]} | {fmt_pct(r["prob"], 2)}<br><span style="font-size:11px;color:#888;">{r["prob_label"]}</span> | '
+            f'{r["ev"]:+.4f} | {fmt_pct(r["house_edge"], 2)} | {be} |')
+    add('')
+    add(f'{heading_prefix} 边注：理论概率与庄家优势（{mdesc}）')
+    add('')
+    add(f'| 边注 | 赔率 | {pcol} | 每 1 手期望 EV | 庄家优势 | 盈亏平衡概率 |')
+    add('|---|---:|---:|---:|---:|---:|')
+    for r in mb['side']:
+        add(f'| {r["name"]} | {r["payout"]}:1 | {fmt_pct(r["prob"], 2)} | {r["ev"]:+.4f} | '
+            f'{fmt_pct(r["house_edge"], 2)} | {fmt_pct(r["breakeven"], 2)} |')
+    add('')
+    return L
+
+
+def build_math_baseline_md(mb, args):
+    """生成独立的 math_baseline.md 文档"""
+    L = []
+    add = L.append
+    add('# 百家乐数学基准（8 副牌 · 标准补牌规则）')
+    add('')
+    add(f'- 生成时间: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}')
+    if mb.get('method') == 'exact':
+        add('- 方法: 8 副牌（416 张）标准补牌规则，穷举所有点数组合并按无放回超几何概率加权（**精确值**，无抽样误差）；'
+            '对子概率用解析式 13×C(32,2)/C(416,2)')
+        add('- 样本量: 不适用（精确枚举；可用 `--shoe-hands N` 改用蒙特卡洛模拟做交叉验证）')
+    else:
+        add('- 方法: 8 副牌（416 张）靴，标准补牌规则，打满整靴后重洗（不模拟切牌丢弃）')
+        add(f'- 样本量: {mb["hands"]:,} 手；庄胜概率模拟标准误 ≈ ±{mb["se_pct"]:.3f}%（95%CI 约 ±{Z95 * mb["se_pct"]:.3f}%）')
+    add('- 说明: 本文件由 `risk_sim.py` 自动生成，仅作数学参考，不构成任何投注建议。')
+    add('')
+    L.extend(math_baseline_lines(mb, '##'))
+    add('## 口径定义')
+    add('')
+    add('- **庄（5% 佣金）**：庄胜赔 0.95（和局退回本金）；**闲**：闲胜赔 1；**和**：和局赔 8:1。')
+    add('- **免佣庄（Super 6 / Punto 2000）**：庄胜赔 1:1，但庄以 6 点获胜（任意牌数）只赔 0.5。'
+        '（EZ Baccarat 是另一种变体：庄以三张牌 7 点获胜改判和局，并另设 Dragon7/Panda8 边注，此处不采用该规则。）')
+    add('- **庄对 / 闲对**：前两张牌**牌面完全相同**（A,2..9,10,J,Q,K 互不相同，即 13 种牌面），赔 11:1。'
+        '若桌规把 10/J/Q/K 视为同一种「公仔对」，概率会不同，请以该桌规则为准。')
+    add('- **龙 7（Dragon7）**：庄以 3 张牌组成 7 点获胜，赔 40:1。')
+    add('- **熊 8（Panda8）**：闲以 3 张牌组成 8 点获胜，赔 25:1。')
+    add('- **盈亏平衡胜率/概率** = 1 / (1 + 净赔率)；概率高于该线才有正期望。')
+    add('- 参考对照：公开标准值（8 副牌精确理论）为 庄胜 45.86% / 闲胜 44.62% / 和 9.52%（庄 −1.06%、闲 −1.24%、和 −14.36%）；'
+        'Dragon7 2.2534%、40:1 下庄家优势 7.61%；Panda8 3.4543%、25:1 下庄家优势 10.19%；Super 6 庄家优势约 1.46%。'
+        '本表数值应与之一致（精确枚举时为完全一致）。')
+    add('')
+    return '\n'.join(L)
+
+
+# ============================================================
 # 数据完整性检测
 # ============================================================
 
@@ -570,7 +1144,7 @@ def data_quality_checks(data, sessions, recs):
 # 报告生成
 # ============================================================
 
-def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, dq):
+def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, dq, math_base=None):
     now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     L = []
     add = L.append
@@ -615,6 +1189,25 @@ def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, d
         f'5% 分位 {fmt_num(sims["frac"]["final_p5"], 0)}，95% 分位 {fmt_num(sims["frac"]["final_p95"], 0)}；'
         f'亏损概率 {fmt_pct(sims["frac"]["p_loss"])}，触及 -20% 止损线概率 {fmt_pct(sims["frac"]["hit_stop"])}，破产概率 {fmt_pct(sims["frac"]["ruin"])}。')
     add(f'- 实际数据：{len(sessions)} 个会话、{total_hand} 手，导出的 profitImpact 合计 **{fmt_num(sum(r["pi"] for r in recs), 0)}**（见 §4）。')
+    obs = sims.get('obs')
+    if obs:
+        add(f'- 观察样本风险指标（平注 1 单位）：净盈亏 {obs["net"]:+.1f} 单位，profit factor {obs["profit_factor"]:.2f}，'
+            f'最大回撤 {obs["max_dd"]:.1f} 单位，recovery factor {obs["recovery_factor"]:+.2f}，'
+            f'最长连败 {obs["longest_loss_streak"]} 手（见 3F）。')
+    prog19 = sims.get('prog19') or []
+    if prog19:
+        worst_p = max(prog19, key=lambda x: x['ruin'])
+        best_p = min(prog19, key=lambda x: x['ruin'])
+        add(f'- 系统 {len(prog19)} 套缆式对照（实测命中率 {fmt_pct(hit_all)} 下，初始 50 单位、{args.horizon} 手）：'
+            f'破产概率最低「{best_p["name"]}」{fmt_pct(best_p["ruin"])}，最高「{worst_p["name"]}」{fmt_pct(worst_p["ruin"])}（见 3E）。')
+    if math_base:
+        m_main = {r['name']: r for r in math_base['main']}
+        m_side = {r['name']: r for r in math_base['side']}
+        mb_desc = '精确枚举' if math_base.get('method') == 'exact' else f'模拟 {math_base["hands"]:,} 手'
+        add(f'- 数学基准（8 副牌{mb_desc}）：庄家优势 庄 {fmt_pct(m_main["庄（5% 佣金）"]["house_edge"], 2)}、'
+            f'闲 {fmt_pct(m_main["闲"]["house_edge"], 2)}、和 {fmt_pct(m_main["和"]["house_edge"], 2)}；'
+            f'边注 庄对/闲对 {fmt_pct(m_side["庄对"]["house_edge"], 2)}、龙7 {fmt_pct(m_side["龙 7（Dragon7）"]["house_edge"], 2)}、'
+            f'熊8 {fmt_pct(m_side["熊 8（Panda8）"]["house_edge"], 2)}（见 §8 与 `math_baseline.md`）。')
     add('')
 
     # ---------- 1. 数据概览 ----------
@@ -712,6 +1305,51 @@ def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, d
             p = prog[mode]
             add(f'| {label} | {mode_name} | {fmt_pct(p["ruin"])} | {p["p50"]:.1f} | {p["p5"]:.1f} | {fmt_pct(p["dd_p50"])} | {fmt_pct(p["dd_p95"])} |')
     add('')
+
+    # ---------- 3E. 系统 19 套缆式对照 ----------
+    prog19 = sims.get('prog19') or []
+    if prog19:
+        add('### 3E. 系统缆式对照模拟（19 套 PROGRESSION_REGISTRY）')
+        add('')
+        add(f'口径：按系统 `ProgressionManager` 状态机、固定基码 1 单位（未计基码按资金比例锁定与 15%/20% 单注上限）、'
+            f'初始 50 单位、单场 {args.horizon} 手、命中率 p={fmt_pct(hit_all)}、{sims.get("prog_iters", 0):,} 次模拟。'
+            f'缆式定义来源：{sims.get("prog_source", "")}。')
+        add('')
+        add('| 缆式 | 模式 | 注码序列 | 破产概率 | 期末中位数 | 5% 分位 | 回撤中位 | 回撤95% | 到达破产中位手数 |')
+        add('|---|---|---|---:|---:|---:|---:|---:|---:|')
+        for p in prog19:
+            rh = f'{p["ruin_hand_med"]:.0f}' if p['ruin_hand_med'] is not None else '—'
+            seq_str = '-'.join(str(x) for x in p['sequence'])
+            add(f'| {p["name"]} | {MODE_LABEL.get(p["mode"], p["mode"])} | {seq_str} | {fmt_pct(p["ruin"])} | '
+                f'{p["p50"]:.1f} | {p["p5"]:.1f} | {fmt_pct(p["dd_p50"])} | {fmt_pct(p["dd_p95"])} | {rh} |')
+        add('')
+        fair = sims.get('prog19_fair') or []
+        if fair:
+            fr = [x['ruin'] for x in fair]
+            add(f'> 公平硬币对照（p=50%，{sims.get("prog_fair_iters", 0):,} 次）：19 套缆式破产概率 {fmt_pct(min(fr))}–{fmt_pct(max(fr))}，'
+                f'期末中位数 {min(x["p50"] for x in fair):.1f}–{max(x["p50"] for x in fair):.1f} 单位；'
+                '平注 1 单位破产概率为 0%。缆式不改变每注期望，只改变破产概率与回撤的分布形状。')
+            add('')
+
+    # ---------- 3F. 观察样本风险指标 ----------
+    obs = sims.get('obs')
+    if obs:
+        add('### 3F. 观察样本风险指标（平注 1 单位，含庄抽水）')
+        add('')
+        add('| 指标 | 数值 |')
+        add('|---|---:|')
+        add(f'| 有效注数 N | {obs["n"]} |')
+        add(f'| 净盈亏 | {obs["net"]:+.2f} 单位（均值 {obs["mean"]:+.4f} / 注） |')
+        add(f'| 总盈利 / 总亏损 | {obs["gross_win"]:.1f} / {obs["gross_loss"]:.1f} 单位 |')
+        add(f'| **Profit Factor**（总盈利 ÷ 总亏损） | {obs["profit_factor"]:.3f} |')
+        add(f'| **最大回撤** | {obs["max_dd"]:.2f} 单位（从峰值 {obs["peak_at_dd"]:.1f} 跌至谷底 {obs["trough_at_dd"]:.1f}，出现在第 {obs["max_dd_at"]} 注） |')
+        add(f'| **Recovery Factor**（净盈亏 ÷ 最大回撤） | {obs["recovery_factor"]:+.3f} |')
+        add(f'| 最长连败 | {obs["longest_loss_streak"]} 手 |')
+        add(f'| 单注方差 / 标准差 | {obs["variance"]:.4f} / {obs["std"]:.4f} |')
+        add('')
+        add('> Profit Factor > 1 才盈利；Recovery Factor 为负表示样本期整体亏损且无法回补最大回撤。'
+            '这两个指标与 3A 的蒙特卡洛互相印证：若 PF 明显 < 1，任何注码法都无法把期望翻正。')
+        add('')
 
     # ---------- 4. 实际盈亏 ----------
     add('## 4. 实际盈亏概览（导出数据原样）')
@@ -816,8 +1454,31 @@ def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, d
     add(f'- **BH-FDR**：控制 {len(strat_rows)} 个策略同时检验的假阳性率。')
     add('- **蒙特卡洛**：对历史单位回报 (3A/3D) 或 (f, r) 配对 (3B) 做 i.i.d. bootstrap；会话块 bootstrap (3C) 保留场次内的相关性。'
         '不含限红、停损锁定的中断效应、心理因素与抽水返水（rebateRate 未计入，系统设置里为 0.8%）。')
+    add('- **缆式模拟（3E）**：按 `index.html` 中 `ProgressionRegistry / ProgressionManager` 的状态机（负追/楼梯/孖宝/循环/正序胜进 5 种模式）'
+        '逐手复制；每手独立按命中率 p 抽胜负；固定基码 1 单位，未计系统里「基码按资金比例锁定」与单注上限 15%/20%。')
+    add('- **观察样本风险指标（3F）**：Profit Factor = 总盈利 ÷ 总亏损；最大回撤 = 累计单位盈亏曲线从峰值到谷底的最大跌幅；'
+        'Recovery Factor = 净盈亏 ÷ 最大回撤（正值表示已回补回撤）。')
+    add('- **数学基准（§8 / math_baseline.md）**：8 副牌 416 张、标准补牌规则——默认穷举所有点数组合按无放回超几何概率加权（精确值），'
+        '对子概率用解析式 13×C(32,2)/C(416,2)；指定 `--shoe-hands N` 时改用 N 手蒙特卡洛模拟交叉验证。'
+        '口径定义见 math_baseline.md。')
     add('- 所有结论只描述**这份历史样本**的统计特征，不构成任何盈利保证。')
     add('')
+
+    # ---------- 8. 数学基准 ----------
+    if math_base:
+        add('## 8. 数学基准：8 副牌理论概率与庄家优势')
+        add('')
+        if math_base.get('method') == 'exact':
+            add('8 副牌（416 张）标准补牌规则，穷举所有点数组合的**精确概率**（无抽样误差）；'
+                '完整内容与口径定义见独立文档 `math_baseline.md`。')
+        else:
+            add(f'8 副牌（416 张）标准补牌规则，模拟 {math_base["hands"]:,} 手；庄胜概率模拟标准误 ≈ ±{math_base["se_pct"]:.3f}%。'
+                '完整内容与口径定义见独立文档 `math_baseline.md`。')
+        add('')
+        L.extend(math_baseline_lines(math_base, '###'))
+        add('口径：对子 = 前两张牌牌面完全相同（10/J/Q/K 互不相同）；龙7 = 庄以 3 张牌组成 7 点获胜；'
+            '熊8 = 闲以 3 张牌组成 8 点获胜；免佣庄 = Super 6（庄胜赔 1:1，庄以 6 点获胜只赔 0.5）。')
+        add('')
     return '\n'.join(L)
 
 
@@ -832,6 +1493,9 @@ def main():
     ap.add_argument('--seed', type=int, default=42, help='随机种子')
     ap.add_argument('--horizon', type=int, default=100, help='模拟单场手数')
     ap.add_argument('--out', default='risk_report.md', help='输出的 Markdown 报告路径')
+    ap.add_argument('--math-out', default='math_baseline.md', help='数学基准文档输出路径（独立文件）')
+    ap.add_argument('--shoe-hands', type=int, default=0, help='数学基准：0=精确枚举（默认，无抽样误差）；>0=改用该手数的 8 副牌蒙特卡洛模拟做交叉验证')
+    ap.add_argument('--html', default=None, help='index.html 路径（解析 PROGRESSION_REGISTRY，默认同目录 index.html）')
     args = ap.parse_args()
 
     data_path = args.data
@@ -901,11 +1565,47 @@ def main():
             'martingale': sim_progression(p, 'martingale', args.horizon, 50.0, args.iters, rng),
         }
 
+    # 3E. 系统 19 套缆式对照
+    progressions, prog_source = load_progressions(args.html)
+    prog_iters = max(500, min(args.iters, 3000))
+    prog_fair_iters = max(500, min(args.iters, 1000))
+    print(f'缆式对照模拟中（{len(progressions)} 套 × {prog_iters} 次 + 公平对照 {prog_fair_iters} 次）...')
+    rng_prog = random.Random(args.seed + 1000)
+    prog19 = []
+    for pname, pcfg in progressions.items():
+        res = sim_progression_cfg(pcfg, hit_all, args.horizon, 50.0, prog_iters, rng_prog)
+        res.update({'name': pname, 'mode': pcfg['mode'], 'sequence': pcfg['sequence']})
+        prog19.append(res)
+    rng_fair = random.Random(args.seed + 1001)
+    prog19_fair = []
+    for pname, pcfg in progressions.items():
+        res = sim_progression_cfg(pcfg, 0.5, args.horizon, 50.0, prog_fair_iters, rng_fair)
+        res.update({'name': pname, 'mode': pcfg['mode'], 'sequence': pcfg['sequence']})
+        prog19_fair.append(res)
+
+    # 3F. 观察样本风险指标
+    obs_metrics = observed_risk_metrics(unit_returns)
+
+    # 8. 数学基准（8 副牌：默认精确枚举；--shoe-hands N 可改用蒙特卡洛模拟交叉验证）
+    math_base = None
+    if args.shoe_hands > 0:
+        print(f'数学基准模拟中（8 副牌 {args.shoe_hands:,} 手）...')
+        math_base = simulate_math_baseline(args.shoe_hands, random.Random(args.seed + 2000))
+    else:
+        print('数学基准计算中（8 副牌精确枚举）...')
+        math_base = exact_math_baseline()
+
     sims = {
         'flat': flat,
         'blocks': blocks,
         'frac': frac_sim,
         'prog': prog,
+        'prog19': prog19,
+        'prog19_fair': prog19_fair,
+        'prog_source': prog_source,
+        'prog_iters': prog_iters,
+        'prog_fair_iters': prog_fair_iters,
+        'obs': obs_metrics,
         'frac_n': len(pairs),
         'f_min': frac_sim.get('f_min', 0.0),
         'f_med': frac_sim.get('f_med', 0.0),
@@ -914,10 +1614,16 @@ def main():
     }
     dq = data_quality_checks(data, sessions, recs)
 
-    report = build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, dq)
+    report = build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, dq, math_base)
     out_path = args.out if os.path.isabs(args.out) else os.path.join(os.path.dirname(os.path.abspath(__file__)), args.out)
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(report)
+
+    math_out_path = None
+    if math_base:
+        math_out_path = args.math_out if os.path.isabs(args.math_out) else os.path.join(os.path.dirname(os.path.abspath(__file__)), args.math_out)
+        with open(math_out_path, 'w', encoding='utf-8') as f:
+            f.write(build_math_baseline_md(math_base, args))
 
     # 控制台摘要
     print('\n' + '=' * 60)
@@ -935,6 +1641,8 @@ def main():
         print(f"  真实注码比例 10000/100手: 期末中位 {frac_sim['final_p50']:,.0f}, 5%分位 {frac_sim['final_p5']:,.0f}, "
               f"亏损概率 {frac_sim['p_loss']*100:.1f}%, 止损概率 {frac_sim['hit_stop']*100:.1f}%, 破产概率 {frac_sim['ruin']*100:.2f}%")
     print(f"\n报告已写入: {out_path}")
+    if math_out_path:
+        print(f"数学基准已写入: {math_out_path}")
 
 
 if __name__ == '__main__':
