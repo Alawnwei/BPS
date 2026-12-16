@@ -19,6 +19,8 @@ risk_sim.py — 百家乐系统风险与策略显著性分析（离线，仅标�
   7. 方法
   8. 数学基准：8 副牌标准补牌规则的理论概率与庄家优势（默认精确枚举，无抽样误差；
      可用 --shoe-hands N 改用蒙特卡洛模拟交叉验证）
+  9. 分层扫描（sweep）：按信心等级 / 注码档位 / 负追枪号 / 双联龙 / 金手指 / 三路结论 / 三路风险等级
+     分组输出命中率、Wilson 95%CI、精确二项 p、组内 BH-FDR q、单位均盈
      （庄/闲/和/免佣庄/庄对/闲对/Dragon7/Panda8），同时输出独立文档 math_baseline.md
 
 仅用标准库，无第三方依赖。
@@ -300,6 +302,7 @@ def build_records(sessions):
                 'strategyHit': l.get('strategyHit'),
                 'hasStrategyHit': ('strategyHit' in l),
                 'isObservation': bool(l.get('isObservation') or (r is None and isinstance(l.get('recommendations'), list))),
+                'conditions': l.get('conditions') if isinstance(l.get('conditions'), dict) else {},
             })
             cap = max(0.0, cap + pi)
     return recs
@@ -412,6 +415,134 @@ def evaluate_strategies(recs, iters, rng):
         else:
             r['verdict'] = '与随机无显著差异'
     return rows, q_b
+
+
+# ============================================================
+# 分层扫描（sweep）
+# ============================================================
+
+CONF_ORDER = ['极高', '高', '中-高', '中', '低', '极低']
+THREE_ROAD_RISK_LABEL = {'normal': '正常', 'reduced': '降险(半注)', 'suspended': '暂停', 'weak': '弱'}
+
+
+def _sweep_bucket_stats(items, q_b):
+    actions = [r['rec'].get('action') for r in items]
+    actuals = [r['actual'] for r in items]
+    n = len(items)
+    wins = sum(1 for a, x in zip(actions, actuals) if a == x)
+    n_b = sum(1 for a in actions if a == 'B')
+    p0 = (n_b * q_b + (n - n_b) * (1.0 - q_b)) / n if n else 0.5
+    p = binom_test_two_sided(wins, n, p0)
+    wlo, whi = wilson_ci(wins, n)
+    ev = sum(unit_pl(a, x) for a, x in zip(actions, actuals)) / n if n else 0.0
+    return {'n': n, 'wins': wins, 'losses': n - wins, 'hit': wins / n if n else 0.0,
+            'w_lo': wlo, 'w_hi': whi, 'p0': p0, 'p': p, 'ev': ev}
+
+
+def _extract_three_road_verdict(r):
+    tr = (r.get('conditions') or {}).get('threeRoad')
+    if not isinstance(tr, dict):
+        return None
+    v = tr.get('verdict')
+    if isinstance(v, dict):
+        return v.get('label') or v.get('level') or None
+    if isinstance(v, str):
+        return v or None
+    return None
+
+
+def _extract_three_road_risk(r):
+    tr = (r.get('conditions') or {}).get('threeRoad')
+    if not isinstance(tr, dict):
+        return None
+    lv = tr.get('riskLevel')
+    if not lv:
+        return None
+    return THREE_ROAD_RISK_LABEL.get(str(lv), str(lv))
+
+
+def evaluate_sweeps(recs, q_b):
+    """分层扫描：按 信心等级 / 注码档位 / 负追枪号 / 双联龙 / 金手指 / 三路结论 / 三路风险等级 分组，
+    输出每组的命中率、Wilson 95%CI、按押向加权的基准 p0、精确二项检验 p、组内 BH-FDR q、单位均盈、判定。"""
+    decisive = [r for r in recs
+                if r['rec'] is not None and r['actual'] in ('B', 'P')
+                and r['rec'].get('action') in ('B', 'P')]
+
+    def has_cond(r, key):
+        return key in (r.get('conditions') or {})
+
+    def getter_confidence(r):
+        return r['rec'].get('confidence')
+
+    def getter_tier(r):
+        return r['rec'].get('tier')
+
+    def getter_gun(r):
+        g = r.get('gunNumber')
+        return ('第%s枪' % g) if g is not None else None
+
+    def getter_dd(r):
+        if not has_cond(r, 'hasDoubleDragon'):
+            return None
+        return '双联龙' if r['conditions'].get('hasDoubleDragon') else '无双联龙'
+
+    def getter_gf(r):
+        if not has_cond(r, 'hasGoldenFinger'):
+            return None
+        return '金手指' if r['conditions'].get('hasGoldenFinger') else '无金手指'
+
+    dims_defs = [
+        ('confidence', '信心等级', getter_confidence, 'confidence'),
+        ('tier', '注码档位(Tier)', getter_tier, 'tier'),
+        ('gunNumber', '负追枪号', getter_gun, 'gun'),
+        ('hasDoubleDragon', '双联龙条件', getter_dd, 'n'),
+        ('hasGoldenFinger', '金手指条件', getter_gf, 'n'),
+        ('threeRoadVerdict', '三路结论', _extract_three_road_verdict, 'n'),
+        ('threeRoadRisk', '三路风险等级', _extract_three_road_risk, 'n'),
+    ]
+    out = []
+    for key, label, getter, sort_mode in dims_defs:
+        buckets = defaultdict(list)
+        for r in decisive:
+            v = getter(r)
+            if v is None or v == '':
+                continue
+            buckets[str(v)].append(r)
+        if not buckets:
+            continue
+        rows = []
+        for val, items in buckets.items():
+            row = _sweep_bucket_stats(items, q_b)
+            row['bucket'] = val
+            rows.append(row)
+        qs = bh_qvalues([x['p'] for x in rows])
+        for x, q in zip(rows, qs):
+            x['q'] = q
+            if x['n'] < 30:
+                x['verdict'] = '样本不足'
+            elif q < 0.05 and x['hit'] > x['p0']:
+                x['verdict'] = '显著优于基准'
+            elif q < 0.05 and x['hit'] < x['p0']:
+                x['verdict'] = '显著劣于基准'
+            else:
+                x['verdict'] = '无显著差异'
+        if sort_mode == 'confidence':
+            rows.sort(key=lambda x: CONF_ORDER.index(x['bucket']) if x['bucket'] in CONF_ORDER else 99)
+        elif sort_mode == 'tier':
+            tier_rank = {'一': 1, '二': 2, '三': 3, '四': 4}
+            rows.sort(key=lambda x: (tier_rank.get(x['bucket'][:1], 9), x['bucket']))
+        elif sort_mode == 'gun':
+            def gun_key(x):
+                b = x['bucket'].replace('第', '').replace('枪', '')
+                try:
+                    return int(b)
+                except Exception:
+                    return 99
+            rows.sort(key=gun_key)
+        else:
+            rows.sort(key=lambda x: -x['n'])
+        out.append({'key': key, 'label': label, 'rows': rows})
+    return out
 
 
 # ============================================================
@@ -1244,7 +1375,7 @@ def data_quality_checks(data, sessions, recs):
 # 报告生成
 # ============================================================
 
-def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, dq, math_base=None):
+def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, dq, math_base=None, sweeps=None):
     now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     L = []
     add = L.append
@@ -1308,6 +1439,12 @@ def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, d
             f'闲 {fmt_pct(m_main["闲"]["house_edge"], 2)}、和 {fmt_pct(m_main["和"]["house_edge"], 2)}；'
             f'边注 庄对/闲对 {fmt_pct(m_side["庄对"]["house_edge"], 2)}、龙7 {fmt_pct(m_side["龙 7（Dragon7）"]["house_edge"], 2)}、'
             f'熊8 {fmt_pct(m_side["熊 8（Panda8）"]["house_edge"], 2)}（见 §8 与 `math_baseline.md`）。')
+    if sweeps:
+        cnt_buckets = sum(len(d['rows']) for d in sweeps)
+        sig_hi = sum(1 for d in sweeps for r in d['rows'] if r['verdict'] == '显著优于基准')
+        sig_lo = sum(1 for d in sweeps for r in d['rows'] if r['verdict'] == '显著劣于基准')
+        add(f'- 分层扫描（§9）：{len(sweeps)} 个维度共 {cnt_buckets} 个分组，组内 BH-FDR 校正后显著优于基准 {sig_hi} 个、'
+            f'显著劣于基准 {sig_lo} 个（其余无显著差异或样本不足）。')
     add('')
 
     # ---------- 1. 数据概览 ----------
@@ -1579,6 +1716,28 @@ def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, d
         add('口径：对子 = 前两张牌牌面完全相同（10/J/Q/K 互不相同）；龙7 = 庄以 3 张牌组成 7 点获胜；'
             '熊8 = 闲以 3 张牌组成 8 点获胜；免佣庄 = Super 6（庄胜赔 1:1，庄以 6 点获胜只赔 0.5）。')
         add('')
+
+    # ---------- 9. 分层扫描（sweep） ----------
+    if sweeps:
+        add('## 9. 分层扫描（sweep）：按条件 / 信心 / 档位 / 枪号 / 三路分组')
+        add('')
+        add('口径：仅统计有下注推荐（action∈B/P）的非和局手；**基准 p0** = 按组内庄/闲下注比例加权的理论非和命中率；'
+            'p = 精确二项检验（双侧）；q = 组内 BH-FDR 校正；样本 <30 手标「样本不足」；单位均盈 = 平注 1 单位含庄抽水。'
+            '缺失条件的日志（如旧版无点数/三路字段）不会进入对应维度。')
+        add('')
+        add('| 维度 | 分组 | N | 胜/负 | 命中率 | Wilson 95% CI | 基准 p0 | 精确二项 p | FDR q | 单位均盈 | 判定 |')
+        add('|---|---|---:|---:|---:|---|---:|---:|---:|---:|---|')
+        for dim in sweeps:
+            for r in dim['rows']:
+                add('| {dim} | {bucket} | {n} | {w}/{l} | {hit} | [{lo}, {hi}] | {p0} | {p:.4f} | {q:.4f} | {ev:+.3f} | {vd} |'.format(
+                    dim=dim['label'], bucket=r['bucket'], n=r['n'], w=r['wins'], l=r['losses'],
+                    hit=fmt_pct(r['hit']), lo=fmt_pct(r['w_lo']), hi=fmt_pct(r['w_hi']),
+                    p0=fmt_pct(r['p0'], 1), p=r['p'], q=r['q'], ev=r['ev'], vd=r['verdict']))
+        add('')
+        add('> 解读：分层扫描用于检查「某些条件下策略是否更准」——例如信心等级越高命中率是否越高、负追第 2/3 枪是否明显变差、'
+            '双联龙/金手指/三路结论或风险等级下是否失灵。单组样本有限，个别分组「显著」不能直接当作可下注优势，'
+            '需结合 §2 的策略整体结论与样本量判断。')
+        add('')
     return '\n'.join(L)
 
 
@@ -1615,6 +1774,7 @@ def main():
     # 2. 策略检验
     print('策略显著性检验中...')
     strat_rows, q_b = evaluate_strategies(recs, args.iters, rng)
+    sweeps = evaluate_sweeps(recs, q_b)
 
     # 蒙特卡洛
     decisive_rec = [r for r in recs if r['rec'] is not None and r['actual'] in ('B', 'P')]
@@ -1714,7 +1874,7 @@ def main():
     }
     dq = data_quality_checks(data, sessions, recs)
 
-    report = build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, dq, math_base)
+    report = build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, dq, math_base, sweeps)
     out_path = args.out if os.path.isabs(args.out) else os.path.join(os.path.dirname(os.path.abspath(__file__)), args.out)
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(report)
@@ -1734,6 +1894,12 @@ def main():
               f"CI[{r['w_lo']*100:4.1f},{r['w_hi']*100:4.1f}] "
               f"EV={r['ev']:+.3f} 二项p={r['p_binom']:.3f} q={r['q_binom']:.3f} "
               f"置换p={r['p_perm']:.3f} q={r['q_perm']:.3f} -> {r['verdict']}")
+    if sweeps:
+        print('\n分层扫描（sweep）:')
+        for d in sweeps:
+            print('  ' + d['label'] + ': ' + ' | '.join(
+                f"{r['bucket']} N={r['n']} 命中={r['hit']*100:.1f}% p={r['p']:.3f} {r['verdict']}"
+                for r in d['rows']))
     print('\n蒙特卡洛:')
     print(f"  平注 50单位/100手: 期末中位 {flat['final_p50']:+.1f}, 5%分位 {flat['final_p5']:+.1f}, "
           f"破产 {flat['ruin']*100:.2f}%, 触及止损 {flat['hit_stop']*100:.1f}%, 回撤中位 {flat['dd_p50']*100:.1f}%")
