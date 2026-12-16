@@ -16,3 +16,7 @@ run_all_tests.js
 
 # 离线风险模拟报告（含个人盈亏数据，仅保留本地）
 risk_report.md
+
+# Python 缓存
+__pycache__/
+*.pyc

@@ -75,13 +75,22 @@ def binom_pmf(k, n, p):
         return 1.0 if k == 0 else 0.0
     if p >= 1.0:
         return 1.0 if k == n else 0.0
+    if n > 500:  # 大 n 用对数式，避免 math.comb 转 float 溢出
+        logp = (math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+                + k * math.log(p) + (n - k) * math.log(1.0 - p))
+        return math.exp(logp)
     return math.comb(n, k) * (p ** k) * ((1.0 - p) ** (n - k))
 
 
 def binom_test_two_sided(k, n, p):
-    """精确二项检验（双侧），H0: 胜率 = p"""
+    """精确二项检验（双侧），H0: 胜率 = p；n 很大时改用正态近似避免组合数溢出"""
     if n <= 0:
         return 1.0
+    if n > 2000:
+        if p <= 0 or p >= 1:
+            return 1.0
+        z = (k - n * p) / math.sqrt(n * p * (1.0 - p))
+        return min(1.0, max(0.0, 2.0 * (1.0 - norm_cdf(abs(z)))))
     d = binom_pmf(k, n, p)
     tot = 0.0
     for i in range(n + 1):
