@@ -1773,6 +1773,81 @@ test('26.9 addResult 写入 sideBets 并可在状态栏/统计中使用', functi
 });
 
 // ============================================================
+// Suite 27: 问路预览（假设下一手，大路列 + 三路新增标记）
+// ============================================================
+console.log('--- Suite 27: 问路预览 ---');
+
+test('27.1 computeNextHandPreview 大路列推演（续列 / 新列）', function() {
+  resetAll();
+  var road = ['B', 'B', 'P', 'P', 'P', 'B']; // 列：BB / PPP / B
+  var pvB = computeNextHandPreview(road, 'B');
+  assertEquals(pvB.newColumn, false, 'B 续第3列');
+  assertEquals(pvB.colIndex, 3);
+  assertEquals(pvB.row, 2, '续列后行号=2');
+  assert(pvB.bigRoadText.indexOf('续第 3 列') >= 0 && pvB.bigRoadText.indexOf('第2行') >= 0, 'text=' + pvB.bigRoadText);
+  var pvP = computeNextHandPreview(road, 'P');
+  assertEquals(pvP.newColumn, true, 'P 新开第4列');
+  assertEquals(pvP.colIndex, 4);
+  assertEquals(pvP.row, 1);
+  assert(pvP.bigRoadText.indexOf('新开第 4 列') >= 0, 'text=' + pvP.bigRoadText);
+  // 空路单
+  var pv0 = computeNextHandPreview([], 'B');
+  assertEquals(pv0.newColumn, true);
+  assertEquals(pv0.colIndex, 1);
+  assert(pv0.bigRoadText.indexOf('新开第 1 列') >= 0, 'text=' + pv0.bigRoadText);
+});
+
+test('27.2 computeNextHandPreview 三路新增标记', function() {
+  resetAll();
+  var road = ['B', 'B', 'P', 'P', 'P', 'B']; // 大眼路已有 1 个标记 B
+  // 下一手 P：新开第4列 → 大眼路新增 1 个红标记（参考列第3列 len=1 → 红），小路新增 1 个蓝标记；
+  // 蟑螂路需5列 → 暂无
+  var pvP = computeNextHandPreview(road, 'P');
+  assertEquals(pvP.roads.bigEye.changed, true, 'bigEye adds mark');
+  assertEquals(pvP.roads.bigEye.added.length, 1);
+  assertEquals(pvP.roads.bigEye.added[0], 'R', 'cols[3]=[P] vs cols[2]=[B] len1 → R');
+  assertEquals(pvP.roads.small.changed, true, 'small adds mark');
+  assertEquals(pvP.roads.small.added[0], 'B', 'cols[3]=[P] len1 vs cols[1] len3 → B');
+  assertEquals(pvP.roads.cockroach.changed, false, 'cockroach needs 5 cols');
+  assertEquals(pvP.roads.cockroach.beforeCount, 0);
+  // 下一手 B：同一列延续 → 三路都不产生新标记
+  var pvB = computeNextHandPreview(road, 'B');
+  assertEquals(pvB.roads.bigEye.changed, false, 'same-column hand adds no derived mark');
+  assertEquals(pvB.roads.small.changed, false);
+  // 空路单不产生三路
+  var pv0 = computeNextHandPreview([], 'P');
+  assertEquals(pv0.roads.bigEye.changed, false);
+  assertEquals(pv0.roads.bigEye.beforeCount, 0);
+});
+
+test('27.3 问路预览仅可视化文案（非预测声明）', function() {
+  resetAll();
+  var html = renderAskRoadPreviewHTML(['B', 'B', 'P', 'P', 'P', 'B']);
+  assert(html.indexOf('问路预览') >= 0, 'has title');
+  assert(html.indexOf('不是预测') >= 0, 'has not-a-prediction note');
+  assert(html.indexOf('若下一手 庄') >= 0 && html.indexOf('若下一手 闲') >= 0, 'both branches shown');
+  assert(html.indexOf('续第 3 列') >= 0, 'B branch continuation');
+  assert(html.indexOf('新开第 4 列') >= 0, 'P branch new column');
+  assert(html.indexOf('＋新增') >= 0, 'shows newly added derived mark');
+  assert(html.indexOf('◎') >= 0 || html.indexOf('◉') >= 0, 'shows mark symbol');
+});
+
+test('27.4 renderThreeRoadMain 面板包含问路预览', function() {
+  resetAll();
+  state.road = ['B', 'B', 'P', 'P', 'P', 'B'];
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    renderThreeRoadMain();
+  } finally {
+    global.document.getElementById = origGet;
+  }
+  assert(cache['threeRoadMainContent'].innerHTML.indexOf('问路预览') >= 0, 'preview in three-road panel');
+  assertEquals(cache['threeRoadMainPanel'].style.display, 'block');
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

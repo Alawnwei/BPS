@@ -7280,6 +7280,7 @@ function renderThreeRoadMain() {
   }
   panel.style.display = 'block';
   var html = renderThreeRoadPanel(r);
+  html += renderAskRoadPreviewHTML(r);
   content.innerHTML = html;
 }
 
@@ -8084,6 +8085,98 @@ function analyzeThreeRoads(threeRoads) {
     footVerdict: footVerdict
   };
   return verdict;
+}
+
+// ============================================================
+// 「问路」预览（纯可视化，不是预测）
+// 假设下一手为 庄(B) / 闲(P)，按现有规则推演：大路列会怎么续/新开，
+// 大眼路 / 小路 / 蟑螂路 会不会新增标记、新增什么颜色。
+// 不参与任何统计、建议、仲裁；仅作路单画法展示。
+// ============================================================
+function computeNextHandPreview(road, next) {
+  var before = road || [];
+  var after = before.concat([next]);
+  var colsBefore = buildColumns(before);
+  var colsAfter = buildColumns(after);
+  var res = {
+    next: next,
+    newColumn: false,
+    colIndex: 0,
+    row: 0,
+    colHeight: 0,
+    bigRoadText: '—',
+    roads: {}
+  };
+  if (colsAfter.length > 0) {
+    res.newColumn = colsAfter.length > colsBefore.length;
+    res.colIndex = colsAfter.length;
+    res.row = colsAfter[colsAfter.length - 1].length;
+    res.colHeight = res.row;
+    var dirTxt = next === 'B' ? '红·庄' : '蓝·闲';
+    res.bigRoadText = (res.newColumn
+      ? '新开第 ' + res.colIndex + ' 列 · 第1行'
+      : '续第 ' + res.colIndex + ' 列 · 第' + res.row + '行') + '（' + dirTxt + '，列高 ' + res.colHeight + '）';
+  }
+  var trBefore = calculateThreeRoads(before);
+  var trAfter = calculateThreeRoads(after);
+  var defs = [
+    { key: 'bigEye', label: '大眼路' },
+    { key: 'small', label: '小路' },
+    { key: 'cockroach', label: '蟑螂路' }
+  ];
+  for (var i = 0; i < defs.length; i++) {
+    var d = defs[i];
+    var a = trBefore[d.key] || [];
+    var b = trAfter[d.key] || [];
+    var added = [];
+    for (var j = a.length; j < b.length; j++) added.push(b[j]);
+    res.roads[d.key] = {
+      label: d.label,
+      beforeCount: a.length,
+      afterCount: b.length,
+      added: added, // [] = 不新增；['R'] / ['B'] = 新增红/蓝标记
+      changed: added.length > 0
+    };
+  }
+  return res;
+}
+
+function renderAskRoadPreviewHTML(road) {
+  var html = '<div id="askRoadPreview" style="margin-top:8px;padding:6px 8px;background:rgba(83,52,131,0.12);border:1px dashed rgba(155,89,182,0.45);border-radius:6px;">';
+  html += '<div style="font-size:11px;font-weight:bold;color:#b48cff;">🧭 问路预览（假设下一手）'
+    + '<span style="font-weight:normal;color:#888;font-size:10px;"> 纯可视化：只看路单会怎么画，不是预测，不参与任何统计与下注建议</span></div>';
+  var opts = [
+    { val: 'B', label: '若下一手 庄 👑', color: '#e94560' },
+    { val: 'P', label: '若下一手 闲 👤', color: '#4ecca3' }
+  ];
+  var keys = ['bigEye', 'small', 'cockroach'];
+  for (var oi = 0; oi < opts.length; oi++) {
+    var opt = opts[oi];
+    var pv = computeNextHandPreview(road, opt.val);
+    html += '<div style="font-size:11px;margin-top:3px;line-height:1.7;">';
+    html += '<b style="color:' + opt.color + ';">' + opt.label + '</b>：';
+    html += '<span style="color:#ccc;">大路 ' + pv.bigRoadText + '</span>';
+    for (var ki = 0; ki < keys.length; ki++) {
+      var rd = pv.roads[keys[ki]];
+      html += '<span style="color:#555;margin:0 4px;">|</span><span style="color:#aaa;">' + rd.label + ' ';
+      if (rd.changed) {
+        for (var mi = 0; mi < rd.added.length; mi++) {
+          var mk = rd.added[mi];
+          html += '<span class="three-road-dot ' + mk + '">' + (mk === 'R' ? '◉' : '◎') + '</span>';
+        }
+        html += ' <span style="color:#ffd93d;">＋新增</span>';
+      } else if (rd.beforeCount === 0) {
+        html += '<span style="color:#666;">（暂无，列数不足）</span>';
+      } else {
+        html += '<span style="color:#666;">不变（本手不产生新标记）</span>';
+      }
+      html += '</span>';
+    }
+    html += '</div>';
+  }
+  html += '<div style="font-size:10px;color:#666;margin-top:3px;">说明：◉=红标记 / ◎=蓝标记；大路按“连/跳”列推演；和局(T)不进入大路列与三路；三路新标记只在新列开始时产生。本预览只是规则推演，牌路形态不预测下一手。</div>';
+  html += '</div>';
+  return html;
 }
 
 // 渲染完整三路分析面板HTML
