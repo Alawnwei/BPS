@@ -11711,6 +11711,176 @@ function exportSessionReport(index) {
   });
 }
 
+// ============================================================
+// CSV 导出（UTF-8 BOM，Excel / pandas 可直接打开）
+// ============================================================
+function csvEscape(v) {
+  if (v === null || v === undefined) return '';
+  var s = String(v);
+  if (s.indexOf('"') !== -1 || s.indexOf(',') !== -1 || s.indexOf('\n') !== -1 || s.indexOf('\r') !== -1) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+function buildCSV(header, rows) {
+  var lines = [header.map(csvEscape).join(',')];
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    var cells = [];
+    for (var j = 0; j < header.length; j++) cells.push(csvEscape(row[j]));
+    lines.push(cells.join(','));
+  }
+  return '﻿' + lines.join('\r\n');
+}
+function downloadCSV(filename, csvText) {
+  var blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+}
+
+// 逐手明细 CSV（全部已完成会话 + 当前会话）
+// 列：sessionIdx, sessionFinalCapital, roundIndex, timestamp, actualResult, isPreload, isObservation,
+//     strategy, action, confidence, tier, betAmount, profitImpact, userFollowed, isUserOverride, strategyHit,
+//     gunNumber, bankerPoint, playerPoint, bankerDrew, playerDrew, sideDragon7, sidePanda8,
+//     hasDoubleDragon, hasGoldenFinger, isOvertime
+// 说明：与 risk_sim.py 的 CSV 输入兼容（risk_sim.py --data 可直接读该 CSV）。
+function buildHandsCSV() {
+  var header = ['sessionIdx', 'sessionFinalCapital', 'roundIndex', 'timestamp', 'actualResult', 'isPreload', 'isObservation',
+    'strategy', 'action', 'confidence', 'tier', 'betAmount', 'profitImpact', 'userFollowed', 'isUserOverride', 'strategyHit',
+    'gunNumber', 'bankerPoint', 'playerPoint', 'bankerDrew', 'playerDrew', 'sideDragon7', 'sidePanda8',
+    'hasDoubleDragon', 'hasGoldenFinger', 'isOvertime'];
+  var rows = [];
+  function pushLog(log, sessionIdx, sessionFinalCap) {
+    var rec = (log.recommendation && typeof log.recommendation === 'object') ? log.recommendation : null;
+    var sb = getLogSideBets(log);
+    var cond = log.conditions || {};
+    rows.push([
+      sessionIdx, sessionFinalCap != null ? sessionFinalCap : '', log.roundIndex != null ? log.roundIndex : '',
+      log.timestamp != null ? log.timestamp : '', log.actualResult || '',
+      log.isPreload ? 'true' : 'false', log.isObservation ? 'true' : 'false',
+      rec && rec.strategy ? rec.strategy : '', rec && rec.action ? rec.action : '',
+      rec && rec.confidence ? rec.confidence : '', rec && rec.tier ? rec.tier : '',
+      rec && rec.betAmount != null ? rec.betAmount : '', log.profitImpact != null ? log.profitImpact : '',
+      log.userFollowed === true ? 'true' : (log.userFollowed === false ? 'false' : ''),
+      rec && rec.isUserOverride ? 'true' : 'false',
+      (log.strategyHit === true || log.strategyHit === false) ? (log.strategyHit ? 'true' : 'false') : '',
+      log.gunNumber != null ? log.gunNumber : '',
+      log.bankerPoint != null ? log.bankerPoint : '', log.playerPoint != null ? log.playerPoint : '',
+      log.bankerDrew ? 'true' : 'false', log.playerDrew ? 'true' : 'false',
+      sb ? (sb.dragon7 ? 'true' : 'false') : '', sb ? (sb.panda8 ? 'true' : 'false') : '',
+      cond.hasDoubleDragon ? 'true' : 'false', cond.hasGoldenFinger ? 'true' : 'false',
+      log.isOvertime ? 'true' : 'false'
+    ]);
+  }
+  var sessions = state.completedSessions || [];
+  for (var si = 0; si < sessions.length; si++) {
+    var s = sessions[si];
+    var logs = s.sessionLog || [];
+    for (var li = 0; li < logs.length; li++) pushLog(logs[li], si, s.finalCapital != null ? s.finalCapital : '');
+  }
+  // 当前会话（未结束）放在最后，sessionIdx = 已完成会话数
+  var curLogs = state.sessionLog || [];
+  for (var ci = 0; ci < curLogs.length; ci++) pushLog(curLogs[ci], sessions.length, state.capital);
+  return buildCSV(header, rows);
+}
+function exportHandsCSV() {
+  var csv = buildHandsCSV();
+  downloadCSV('baccarat-hands-' + new Date().toISOString().slice(0, 10) + '.csv', csv);
+  alert('✅ 逐手明细 CSV 已导出（UTF-8，Excel/pandas 可直接打开）');
+}
+
+// 策略汇总 CSV（全部历史：当前会话 + 已完成会话；含观察模式 recommendations）
+// 列：strategy, N, wins, losses, hitRate, ciLo95, ciHi95, pValue, bBets, bWins, pBets, pWins, adequateN30
+function buildStrategySummaryCSV() {
+  var logs = [];
+  var sessions = state.completedSessions || [];
+  for (var i = 0; i < sessions.length; i++) {
+    if (sessions[i].sessionLog && sessions[i].sessionLog.length) logs = logs.concat(sessions[i].sessionLog);
+  }
+  if (state.sessionLog && state.sessionLog.length) logs = logs.concat(state.sessionLog);
+  var map = {};
+  function bump(key, action, actual) {
+    if (!map[key]) map[key] = { wins: 0, losses: 0, bWins: 0, bLosses: 0, pWins: 0, pLosses: 0 };
+    var m = map[key];
+    if (action === actual) {
+      m.wins++;
+      if (action === 'B') m.bWins++; else m.pWins++;
+    } else {
+      m.losses++;
+      if (action === 'B') m.bLosses++; else m.pLosses++;
+    }
+  }
+  for (var j = 0; j < logs.length; j++) {
+    var log = logs[j];
+    if (!log) continue;
+    if (log.isPreload && !(log.isObservation && Array.isArray(log.recommendations))) continue;
+    if (log.actualResult === 'T') continue;
+    if (log.isObservation && Array.isArray(log.recommendations)) {
+      for (var k = 0; k < log.recommendations.length; k++) {
+        var r = log.recommendations[k];
+        if (!r || !r.strategy) continue;
+        if (r.action !== 'B' && r.action !== 'P') continue;
+        bump(r.strategy, r.action, log.actualResult);
+      }
+      continue;
+    }
+    var rec = log.recommendation;
+    if (!rec || !rec.strategy) continue;
+    if (rec.action !== 'B' && rec.action !== 'P') continue;
+    bump(rec.strategy, rec.action, log.actualResult);
+  }
+  var names = Object.keys(map).sort();
+  var header = ['strategy', 'N', 'wins', 'losses', 'hitRate', 'ciLo95', 'ciHi95', 'pValue', 'bBets', 'bWins', 'pBets', 'pWins', 'adequateN30'];
+  var rows = [];
+  for (var ni = 0; ni < names.length; ni++) {
+    var name = names[ni];
+    var m = map[name];
+    var n = m.wins + m.losses;
+    var hit = n > 0 ? m.wins / n : 0;
+    var ci = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer)
+      ? StatsAnalyzer.calculateConfidenceInterval(m.wins, n, 0.95)
+      : { lower: 0, upper: 1 };
+    var pv = (n > 0 && typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer && StatsAnalyzer.exactBinomialTest)
+      ? StatsAnalyzer.exactBinomialTest(m.wins, n, 0.5)
+      : 1;
+    rows.push([
+      name, n, m.wins, m.losses,
+      n > 0 ? (hit * 100).toFixed(2) + '%' : '',
+      (ci.lower * 100).toFixed(1) + '%', (ci.upper * 100).toFixed(1) + '%',
+      pv.toFixed(4),
+      m.bWins + m.bLosses, m.bWins, m.pWins + m.pLosses, m.pWins,
+      n >= 30 ? 'true' : 'false'
+    ]);
+  }
+  return buildCSV(header, rows);
+}
+function exportStrategySummaryCSV() {
+  var csv = buildStrategySummaryCSV();
+  downloadCSV('baccarat-strategies-' + new Date().toISOString().slice(0, 10) + '.csv', csv);
+  alert('✅ 策略汇总 CSV 已导出');
+}
+
+// 钱包流水 CSV（真实下注账本）
+function buildWalletCSV() {
+  var header = ['id', 'ts', 'side', 'amount', 'outcome', 'payout', 'table', 'net', 'note'];
+  var log = state.walletLog || [];
+  var rows = [];
+  for (var i = 0; i < log.length; i++) {
+    var e = log[i];
+    var net = (typeof e.net === 'number') ? e.net : (typeof walletSettle === 'function' ? walletSettle(e) : 0);
+    rows.push([e.id != null ? e.id : '', e.ts || '', e.side || '', e.amount != null ? e.amount : '',
+      e.outcome || '', e.payout != null ? e.payout : '', e.table || '', net, e.note || '']);
+  }
+  return buildCSV(header, rows);
+}
+function exportWalletCSV() {
+  var csv = buildWalletCSV();
+  downloadCSV('baccarat-wallet-' + new Date().toISOString().slice(0, 10) + '.csv', csv);
+  alert('✅ 钱包流水 CSV 已导出');
+}
+
 function exportAllData() {
   var data = {
     exportVersion: '2.1',
@@ -12164,6 +12334,11 @@ function openSettings(presetTab) {
   html += '</div>';
   html += '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">';
   html += '<button class="btn btn-sm" style="background:#0f3a1e;color:#4ecca3;border:1px solid #4ecca3;" onclick="clearTestProfit()">🧹 清除测试盈利(归零)</button>';
+  html += '</div>';
+  html += '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">';
+  html += '<button class="btn btn-sm" style="background:#2d2d44;color:#4ecca3;border:1px solid rgba(78,204,163,0.4);" onclick="exportHandsCSV()" title="全部会话+当前会话的逐手明细（UTF-8 CSV，可直接喂给 risk_sim.py）">📊 导出逐手明细 CSV</button>';
+  html += '<button class="btn btn-sm" style="background:#2d2d44;color:#4ecca3;border:1px solid rgba(78,204,163,0.4);" onclick="exportStrategySummaryCSV()" title="每策略 N/胜负/命中率/95%CI/p 值">📊 导出策略汇总 CSV</button>';
+  html += '<button class="btn btn-sm" style="background:#2d2d44;color:#4ecca3;border:1px solid rgba(78,204,163,0.4);" onclick="exportWalletCSV()" title="钱包（真实下注账本）流水 CSV">📊 导出钱包流水 CSV</button>';
   html += '</div>';
   
   // 历史会话列表（可折叠）

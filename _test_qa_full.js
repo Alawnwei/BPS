@@ -1848,6 +1848,115 @@ test('27.4 renderThreeRoadMain 面板包含问路预览', function() {
 });
 
 // ============================================================
+// Suite 28: CSV 导出（逐手明细 / 策略汇总 / 钱包流水）
+// ============================================================
+console.log('--- Suite 28: CSV 导出 ---');
+
+test('28.1 csvEscape 转义规则', function() {
+  assertEquals(csvEscape('abc'), 'abc');
+  assertEquals(csvEscape('a,b'), '"a,b"');
+  assertEquals(csvEscape('a"b'), '"a""b"');
+  assertEquals(csvEscape('a\nb'), '"a\nb"');
+  assertEquals(csvEscape(null), '');
+  assertEquals(csvEscape(undefined), '');
+  assertEquals(csvEscape(0), '0');
+});
+
+test('28.2 buildHandsCSV 逐手明细（BOM + 表头 + 转义 + 边注判定列）', function() {
+  resetAll();
+  state.completedSessions = [{
+    finalCapital: 10195,
+    sessionLog: [
+      { roundIndex: 1, timestamp: 111, actualResult: 'B', isPreload: true, profitImpact: 0 },
+      { roundIndex: 2, timestamp: 222, actualResult: 'B', isPreload: false, profitImpact: 95,
+        recommendation: { strategy: '策略,带"逗号"', action: 'B', confidence: '高', tier: '三级', betAmount: 100, isUserOverride: false },
+        userFollowed: true, bankerPoint: 7, playerPoint: 5, bankerDrew: true, playerDrew: false,
+        conditions: { hasDoubleDragon: true, hasGoldenFinger: false }, isOvertime: false }
+    ]
+  }];
+  state.sessionLog = [
+    { roundIndex: 1, timestamp: 333, actualResult: 'P', isPreload: false, profitImpact: -50,
+      recommendation: { strategy: '策略B', action: 'B', confidence: '中', tier: '二级', betAmount: 50 },
+      bankerPoint: 4, playerPoint: 8, bankerDrew: false, playerDrew: true }
+  ];
+  state.capital = 10045;
+  var csv = buildHandsCSV();
+  assert(csv.charCodeAt(0) === 0xFEFF, 'has UTF-8 BOM');
+  var lines = csv.slice(1).split('\r\n');
+  assertEquals(lines.length, 4, '1 header + 3 rows');
+  assert(lines[0].indexOf('sessionIdx,sessionFinalCapital,roundIndex,timestamp,actualResult') === 0, 'header');
+  assert(lines[1].indexOf('0,10195,1,111,B,true,false') === 0, 'preload row: ' + lines[1]);
+  assert(csv.indexOf('"策略,带""逗号"""') >= 0, 'escaped strategy name');
+  assert(lines[2].indexOf(',7,5,true,false,true,false,true,false,false') >= 0, 'points+sideBets cols: ' + lines[2]);
+  assert(lines[3].indexOf('1,10045,1,333,P,false,false,策略B,B,中,二级,50,-50,') === 0, 'current session row: ' + lines[3]);
+  assert(lines[3].indexOf(',4,8,false,true,false,true,false,false,false') >= 0, 'panda8 detected col: ' + lines[3]);
+  state.completedSessions = []; state.sessionLog = [];
+});
+
+test('28.3 buildStrategySummaryCSV 策略汇总（N/命中率/95%CI/p/庄闲向）', function() {
+  resetAll();
+  state.sessionLog = [
+    { isPreload: false, actualResult: 'B', recommendation: { strategy: '策略A', action: 'B' } },
+    { isPreload: false, actualResult: 'B', recommendation: { strategy: '策略A', action: 'B' } },
+    { isPreload: false, actualResult: 'P', recommendation: { strategy: '策略A', action: 'B' } },
+    { isPreload: false, actualResult: 'B', recommendation: { strategy: '策略A', action: 'P' } },
+    { isPreload: false, actualResult: 'T', recommendation: { strategy: '策略A', action: 'B' } }, // 和局不计
+    { isPreload: true, isObservation: true, actualResult: 'P', recommendations: [ { strategy: '策略C', action: 'P' }, { strategy: '策略C', action: 'B' } ] }
+  ];
+  var csv = buildStrategySummaryCSV();
+  assert(csv.charCodeAt(0) === 0xFEFF, 'has BOM');
+  var lines = csv.slice(1).split('\r\n');
+  assertEquals(lines.length, 3, 'header + 2 strategies');
+  assert(lines[0] === 'strategy,N,wins,losses,hitRate,ciLo95,ciHi95,pValue,bBets,bWins,pBets,pWins,adequateN30', 'header: ' + lines[0]);
+  var partsA = lines[1].split(',');
+  assertEquals(partsA.length, 13, '13 cols');
+  assertEquals(partsA[0], '策略A');
+  assertEquals(partsA[1], '4');   // N（和局排除）
+  assertEquals(partsA[2], '2');
+  assertEquals(partsA[3], '2');
+  assertEquals(partsA[4], '50.00%');
+  assert(partsA[5].indexOf('%') > 0 && partsA[6].indexOf('%') > 0, 'CI columns');
+  assert(parseFloat(partsA[7]) > 0.999, 'p for 2/4 ≈ 1: ' + partsA[7]);
+  assertEquals(partsA[8], '3'); assertEquals(partsA[9], '2');  // 庄向 3 注 2 中
+  assertEquals(partsA[10], '1'); assertEquals(partsA[11], '0'); // 闲向 1 注 0 中
+  assertEquals(partsA[12], 'false'); // N<30
+  var partsC = lines[2].split(',');
+  assertEquals(partsC[0], '策略C');
+  assertEquals(partsC[1], '2'); // 观察模式 recommendations 也计入
+  assertEquals(partsC[2], '1');
+  assertEquals(partsC[3], '1');
+  state.sessionLog = [];
+});
+
+test('28.4 buildWalletCSV 钱包流水 CSV', function() {
+  resetAll();
+  state.walletLog = [
+    { id: 1, ts: '2026-12-16T00:00:00Z', side: 'Dragon7', amount: 100, outcome: 'HIT', payout: 40, table: null, net: 4000, note: 'a,b' },
+    { id: 2, ts: '2026-12-16T00:01:00Z', side: 'B', amount: 200, outcome: 'B', table: 'normal', note: '' }
+  ];
+  var csv = buildWalletCSV();
+  var lines = csv.slice(1).split('\r\n');
+  assertEquals(lines.length, 3);
+  assertEquals(lines[0], 'id,ts,side,amount,outcome,payout,table,net,note');
+  assertEquals(lines[1], '1,2026-12-16T00:00:00Z,Dragon7,100,HIT,40,,4000,"a,b"');
+  var parts = lines[2].split(',');
+  assertEquals(parts[0], '2');
+  assertEquals(parts[1], '2026-12-16T00:01:00Z');
+  assertEquals(parts[2], 'B');
+  assertEquals(parts[3], '200');
+  assertEquals(parts[6], 'normal');
+  assert(Math.abs(parseFloat(parts[7]) - 190) < 1e-9, 'net via walletSettle(200, B win, 5% commission) = 190 got ' + parts[7]);
+  state.walletLog = [];
+});
+
+test('28.5 设置-数据管理含 CSV 导出按钮', function() {
+  assert(html.indexOf('exportHandsCSV()') >= 0, 'hands csv button');
+  assert(html.indexOf('exportStrategySummaryCSV()') >= 0, 'strategy csv button');
+  assert(html.indexOf('exportWalletCSV()') >= 0, 'wallet csv button');
+  assert(html.indexOf('导出逐手明细 CSV') >= 0);
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

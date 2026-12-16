@@ -24,6 +24,7 @@ risk_sim.py — 百家乐系统风险与策略显著性分析（离线，仅标�
 仅用标准库，无第三方依赖。
 用法:
   python risk_sim.py --data baccarat-data.json
+  python risk_sim.py --data baccarat-hands-2026-12-16.csv     # 也支持「导出逐手明细 CSV」
   python risk_sim.py --data baccarat-data-2026-09-21.json --iters 10000 --seed 42 --out risk_report.md
 """
 
@@ -152,7 +153,106 @@ def extract_sessions(data):
     return sessions
 
 
+def _csv_bool(v):
+    return str(v).strip().lower() in ('true', '1', 'yes', 'y')
+
+
+def load_from_hands_csv(path):
+    """读取由系统「导出逐手明细 CSV」生成的 CSV，还原为与 JSON 导出同构的 dict。
+    必需列：actualResult；可选：sessionIdx, sessionFinalCapital, roundIndex, timestamp,
+    isPreload, isObservation, strategy, action, confidence, tier, betAmount, profitImpact,
+    userFollowed, isUserOverride, strategyHit, gunNumber, bankerPoint, playerPoint,
+    bankerDrew, playerDrew, isCustom 等（缺失列按默认值处理）。"""
+    import csv as _csv
+    sessions_map = {}
+    order = []
+    with open(path, 'r', encoding='utf-8-sig', newline='') as f:
+        reader = _csv.DictReader(f)
+        for row in reader:
+            sid = (row.get('sessionIdx') or '0').strip() or '0'
+            if sid not in sessions_map:
+                sessions_map[sid] = {'sessionLog': [], 'road': [], 'finalCapital': 0.0, 'id': sid}
+                order.append(sid)
+            s = sessions_map[sid]
+            actual = (row.get('actualResult') or '').strip().upper()
+            if not actual:
+                continue
+            log = {
+                'actualResult': actual,
+                'isPreload': _csv_bool(row.get('isPreload')),
+                'isObservation': _csv_bool(row.get('isObservation')),
+                'profitImpact': 0,
+            }
+            if (row.get('roundIndex') or '').strip() != '':
+                try:
+                    log['roundIndex'] = int(float(row['roundIndex']))
+                except Exception:
+                    pass
+            if (row.get('timestamp') or '').strip() != '':
+                try:
+                    log['timestamp'] = int(float(row['timestamp']))
+                except Exception:
+                    pass
+            if (row.get('profitImpact') or '').strip() != '':
+                try:
+                    log['profitImpact'] = float(row['profitImpact'])
+                except Exception:
+                    pass
+            strat = (row.get('strategy') or '').strip()
+            action = (row.get('action') or '').strip().upper()
+            if strat or action:
+                rec = {'strategy': strat or None, 'action': action or None}
+                if (row.get('confidence') or '').strip():
+                    rec['confidence'] = row['confidence'].strip()
+                if (row.get('tier') or '').strip():
+                    rec['tier'] = row['tier'].strip()
+                if (row.get('betAmount') or '').strip() != '':
+                    try:
+                        rec['betAmount'] = float(row['betAmount'])
+                    except Exception:
+                        pass
+                if (row.get('isUserOverride') or '').strip() != '':
+                    rec['isUserOverride'] = _csv_bool(row.get('isUserOverride'))
+                if (row.get('isCustom') or '').strip() != '':
+                    rec['isCustom'] = _csv_bool(row.get('isCustom'))
+                log['recommendation'] = rec
+            if (row.get('userFollowed') or '').strip() != '':
+                log['userFollowed'] = _csv_bool(row.get('userFollowed'))
+            if (row.get('strategyHit') or '').strip() != '':
+                log['strategyHit'] = _csv_bool(row.get('strategyHit'))
+            if (row.get('gunNumber') or '').strip() != '':
+                try:
+                    log['gunNumber'] = int(float(row['gunNumber']))
+                except Exception:
+                    pass
+            for k in ('bankerPoint', 'playerPoint'):
+                if (row.get(k) or '').strip() != '':
+                    try:
+                        log[k] = int(float(row[k]))
+                    except Exception:
+                        pass
+            for k in ('bankerDrew', 'playerDrew'):
+                if (row.get(k) or '').strip() != '':
+                    log[k] = _csv_bool(row.get(k))
+            s['sessionLog'].append(log)
+            s['road'].append(actual)
+            if (row.get('sessionFinalCapital') or '').strip() != '':
+                try:
+                    s['finalCapital'] = float(row['sessionFinalCapital'])
+                except Exception:
+                    pass
+    sessions = []
+    for sid in order:
+        s = sessions_map[sid]
+        s['profitLoss'] = sum((l.get('profitImpact') or 0) for l in s['sessionLog'])
+        sessions.append(s)
+    data = {'exportVersion': '2.1-csv', 'completedSessions': sessions, 'dailyStats': {}, 'settings': {}}
+    return data, sessions
+
+
 def load_data(path):
+    if path.lower().endswith('.csv'):
+        return load_from_hands_csv(path)
     with open(path, 'r', encoding='utf-8') as f:
         data = json.load(f)
     sessions = extract_sessions(data)
