@@ -2320,6 +2320,134 @@ test('31.4 练习面板渲染（进行中/结束态）与入口按钮', function
 });
 
 // ============================================================
+// Suite 32: 练习模式升级（错题本/准确率曲线/盲测挑战）+ 促销 EV 计算器 6 副牌
+// ============================================================
+console.log('--- Suite 32: 练习升级 + 促销EV 6副牌 ---');
+
+test('32.1 evCalcCompute 支持 6 / 8 副牌（p6 理论值）', function() {
+  var r8 = evCalcCompute('T', 8);
+  assertEquals(r8.decks, 8);
+  assert(Math.abs(r8.p - 0.095156) < 1e-12, '8-deck tie p');
+  var r6 = evCalcCompute('T', 8, 6);
+  assertEquals(r6.decks, 6);
+  assert(Math.abs(r6.p - 0.095069) < 1e-9, '6-deck tie p: ' + r6.p);
+  assert(Math.abs(r6.ev - (0.095069 * 8 - 0.904931)) < 1e-9, '6-deck tie 8:1 EV');
+  assert(Math.abs(evCalcCompute('Pair', 11, 6).p - 0.073955) < 1e-9, '6-deck pair p');
+  assert(Math.abs(evCalcCompute('Dragon7', 40, 6).p - 0.022535) < 1e-9, '6-deck dragon7 p');
+  assert(Math.abs(evCalcCompute('Panda8', 25, 6).p - 0.034536) < 1e-9, '6-deck panda8 p');
+  // 默认仍为 8 副
+  assertEquals(evCalcCompute('T', 8, undefined).decks, 8);
+});
+
+test('32.2 promoEvChange 读取牌副数选择并展示', function() {
+  resetAll();
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    cache['promoEvKind'] = mkEl(); cache['promoEvKind'].value = 'Pair';
+    cache['promoEvPayout'] = mkEl();
+    cache['promoEvDecks'] = mkEl(); cache['promoEvDecks'].value = '6';
+    cache['promoEvResult'] = mkEl();
+    promoEvChange(true);
+    assertEquals(cache['promoEvPayout'].value, 11, 'default payout reset');
+    assert(cache['promoEvResult'].innerHTML.indexOf('6副牌') >= 0, 'shows 6 decks: ' + cache['promoEvResult'].innerHTML);
+    assert(cache['promoEvResult'].innerHTML.indexOf('7.40%') >= 0, '6-deck pair prob 7.40% shown');
+    assert(html.indexOf('promoEvDecks') >= 0, 'decks select in wallet UI');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+});
+
+test('32.3 练习 history / 错题本（和局不计错题）', function() {
+  resetAll();
+  practiceNewShoe(42);
+  for (var i = 0; i < 15; i++) {
+    _practice.userPick = 'B';
+    practiceStep(1);
+  }
+  assertEquals(_practice.history.length, 15, 'history records every revealed hand');
+  var h0 = _practice.history[14];
+  assertEquals(h0.hand, 15);
+  assert(typeof h0.roadBefore === 'string' && h0.roadBefore.length <= 12, 'roadBefore snapshot');
+  assert(h0.roadBefore === _practice.road.slice(2, 14).join(''), 'roadBefore = previous 12 hands');
+  var mistakes = _practice.history.filter(function(h) { return h.userWin === false || h.adviceWin === false; });
+  assert(mistakes.length > 0, 'has mistakes with all-B guesses');
+  // 和局不计错题
+  _practice = { seed: 9, road: ['T', 'T'], counts: { B: 0, P: 0, T: 2 }, index: 0, userPick: 'B',
+    adviceTotal: 0, adviceWins: 0, userTotal: 0, userWins: 0, lastResult: null, history: [], showAll: false, blind: false, challenge: null };
+  practiceStep(1);
+  assertEquals(_practice.history.length, 1);
+  assertEquals(_practice.history[0].userWin, null, 'tie not a mistake');
+  var m2 = _practice.history.filter(function(h) { return h.userWin === false || h.adviceWin === false; });
+  assertEquals(m2.length, 0, 'no mistakes on tie');
+});
+
+test('32.4 buildPracticeAccuracySVG 两系列 + 50% 参考线 + 空态', function() {
+  assertEquals(buildPracticeAccuracySVG({ history: [] }).indexOf('暂无命中样本') >= 0, true);
+  var practice = { history: [
+    { hand: 1, outcome: 'B', adviceWin: null, userWin: null },
+    { hand: 2, outcome: 'B', adviceWin: true, userWin: true },
+    { hand: 3, outcome: 'P', adviceWin: false, userWin: false },
+    { hand: 4, outcome: 'B', adviceWin: true, userWin: true },
+    { hand: 5, outcome: 'P', adviceWin: false, userWin: null }
+  ] };
+  var svg = buildPracticeAccuracySVG(practice);
+  assert(svg.indexOf('<svg') >= 0, 'svg');
+  assert(svg.indexOf('bpc-line') >= 0, 'engine series line');
+  assert(svg.indexOf('bpc-line2') >= 0, 'user series line');
+  assert(svg.indexOf('50%') >= 0, '50% reference tick');
+  assert(svg.indexOf('<title>') >= 0, 'hover titles');
+  // 只有一个点时不画线只画点
+  var svg1 = buildPracticeAccuracySVG({ history: [{ hand: 1, adviceWin: true, userWin: null }] });
+  assert(svg1.indexOf('bpc-line') === -1 && svg1.indexOf('bpc-end') >= 0, 'single point: dot only');
+});
+
+test('32.5 盲测挑战：隐藏建议 → 50 手结算 → 本机最佳记录', function() {
+  resetAll();
+  global.localStorage._d = {};
+  practiceStartChallenge(42);
+  assertEquals(_practice.blind, true, 'blind mode on');
+  assert(_practice.challenge && _practice.challenge.target === 50, 'challenge target 50');
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    practiceStep(2);
+    renderPracticeModal();
+    var hMid = cache['modalBody'].innerHTML;
+    assert(hMid.indexOf('盲测模式：引擎建议已隐藏') >= 0, 'advice hidden in blind mode');
+    assert(hMid.indexOf('盲测挑战进行中') >= 0, 'challenge status shown');
+    // 揭示前不显示"下一手引擎建议"具体内容（盲测时渲染不走该分支）
+    assert(hMid.indexOf('下一手引擎建议：') === -1, 'no advice leak in blind UI');
+    // 共揭示 50 手，全部猜对非和局
+    while (_practice.index < 50) {
+      var nxt = _practice.road[_practice.index];
+      _practice.userPick = (nxt === 'B' || nxt === 'P') ? nxt : 'B';
+      practiceStep(1);
+    }
+    assertEquals(_practice.challenge.done, true, 'challenge done at 50');
+    assertEquals(_practice.challenge.total, _practice.challenge.wins, 'all guesses correct');
+    assert(_practice.challenge.total > 0, 'non-tie guesses counted');
+    var best = practiceGetBest();
+    assert(best && best.wins === _practice.challenge.wins && best.total === _practice.challenge.total, 'best saved');
+    renderPracticeModal();
+    var hDone = cache['modalBody'].innerHTML;
+    assert(hDone.indexOf('盲测挑战完成') >= 0 && hDone.indexOf('本机最佳') >= 0, 'challenge summary');
+    assert(hDone.indexOf('bpc-line2') >= 0, 'accuracy chart rendered in modal');
+    assert(hDone.indexOf('错题本') >= 0 || hDone.indexOf('全部记录') >= 0, 'history/mistake section rendered');
+    practiceToggleHistory();
+    renderPracticeModal();
+    assert(cache['modalBody'].innerHTML.indexOf('全部记录（最近 30 手）') >= 0, 'toggle to all records');
+    practiceExitBlind();
+    assertEquals(_practice.blind, false);
+    assertEquals(_practice.challenge, null);
+  } finally {
+    global.document.getElementById = origGet;
+  }
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');
