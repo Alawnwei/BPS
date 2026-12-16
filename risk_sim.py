@@ -555,6 +555,7 @@ def sim_flat(unit_returns, horizon, bankroll, iters, rng, stop_frac=0.20):
     dd_pct = []
     peaks = []
     streaks = []
+    stop_hands = []
     ruin = 0
     hit_stop = 0
     for _ in range(iters):
@@ -564,9 +565,10 @@ def sim_flat(unit_returns, horizon, bankroll, iters, rng, stop_frac=0.20):
         max_dd = 0.0
         ruined = False
         stopped = False
+        stop_hand = 0
         cur_streak = 0
         max_streak = 0
-        for r in path:
+        for h_i, r in enumerate(path, 1):
             eq += r
             if r < 0:
                 cur_streak += 1
@@ -580,7 +582,9 @@ def sim_flat(unit_returns, horizon, bankroll, iters, rng, stop_frac=0.20):
             if dd > max_dd:
                 max_dd = dd
             if eq <= (1.0 - stop_frac) * bankroll:
-                stopped = True
+                if not stopped:
+                    stopped = True
+                    stop_hand = h_i
             if eq <= 0:
                 ruined = True
                 eq = 0.0
@@ -589,12 +593,14 @@ def sim_flat(unit_returns, horizon, bankroll, iters, rng, stop_frac=0.20):
         dd_pct.append(max_dd)
         peaks.append(peak)
         streaks.append(max_streak)
+        stop_hands.append(stop_hand)
         ruin += 1 if ruined else 0
         hit_stop += 1 if stopped else 0
     finals.sort()
     dd_pct.sort()
     peaks.sort()
     streaks.sort()
+    stop_valid = sorted(v for v in stop_hands if v > 0)
     return {
         'final_p5': percentile(finals, 0.05),
         'final_p25': percentile(finals, 0.25),
@@ -609,6 +615,7 @@ def sim_flat(unit_returns, horizon, bankroll, iters, rng, stop_frac=0.20):
         'peak_p95': percentile(peaks, 0.95),
         'streak_p50': percentile(streaks, 0.50),
         'streak_p95': percentile(streaks, 0.95),
+        'stop_hand_med': percentile(stop_valid, 0.50) if stop_valid else None,
         'ruin': ruin / iters,
         'hit_stop': hit_stop / iters,
     }
@@ -636,6 +643,8 @@ def sim_fraction(pairs, start_cap, horizon, iters, rng, stop_frac=0.20):
     """B. 真实注码比例模拟：C_{t+1} = C_t * (1 + f_t * r_t)"""
     finals = []
     dd_pct = []
+    stop_hands = []
+    ruin_hands = []
     ruin = 0
     hit_stop = 0
     for _ in range(iters):
@@ -644,7 +653,8 @@ def sim_fraction(pairs, start_cap, horizon, iters, rng, stop_frac=0.20):
         max_dd = 0.0
         ruined = False
         stopped = False
-        for f, r in rng.choices(pairs, k=horizon):
+        stop_hand = 0
+        for h_i, (f, r) in enumerate(rng.choices(pairs, k=horizon), 1):
             cap = cap * (1.0 + f * r)
             if cap > peak:
                 peak = cap
@@ -652,17 +662,23 @@ def sim_fraction(pairs, start_cap, horizon, iters, rng, stop_frac=0.20):
             if dd > max_dd:
                 max_dd = dd
             if cap <= (1.0 - stop_frac) * start_cap:
-                stopped = True
+                if not stopped:
+                    stopped = True
+                    stop_hand = h_i
             if cap <= 1.0:
                 ruined = True
+                ruin_hands.append(h_i)
                 cap = 0.0
                 break
         finals.append(cap)
         dd_pct.append(max_dd)
+        stop_hands.append(stop_hand)
         ruin += 1 if ruined else 0
         hit_stop += 1 if stopped else 0
     finals.sort()
     dd_pct.sort()
+    stop_valid = sorted(v for v in stop_hands if v > 0)
+    ruin_valid = sorted(ruin_hands)
     return {
         'final_p5': percentile(finals, 0.05),
         'final_p25': percentile(finals, 0.25),
@@ -672,6 +688,8 @@ def sim_fraction(pairs, start_cap, horizon, iters, rng, stop_frac=0.20):
         'p_loss': sum(1 for x in finals if x < start_cap) / len(finals),
         'dd_p50': percentile(dd_pct, 0.50),
         'dd_p95': percentile(dd_pct, 0.95),
+        'stop_hand_med': percentile(stop_valid, 0.50) if stop_valid else None,
+        'ruin_hand_med': percentile(ruin_valid, 0.50) if ruin_valid else None,
         'ruin': ruin / iters,
         'hit_stop': hit_stop / iters,
     }
@@ -978,6 +996,7 @@ def sim_progression_cfg(cfg, p_win, horizon, bankroll, iters, rng):
         'ls_p50': percentile(loss_streaks, 0.50),
         'ls_p95': percentile(loss_streaks, 0.95),
         'ruin_hand_med': percentile(ruin_hands, 0.50) if ruin_hands else None,
+        'ruin_hand_mean': (sum(ruin_hands) / len(ruin_hands)) if ruin_hands else None,
         'mean_final': sum(finals) / len(finals),
     }
 
@@ -1654,6 +1673,8 @@ def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, d
     add(f'| 峰值权益 中位 / 95% 分位 | {sf["peak_p50"]:.1f} / {sf["peak_p95"]:.1f} 单位（初始 50） |')
     add(f'| 最长连败 中位 / 95% 分位 | {sf["streak_p50"]:.0f} / {sf["streak_p95"]:.0f} 手 |')
     add(f'| 触及 -20% 止损线概率 | {fmt_pct(sf["hit_stop"])} |')
+    if sf.get('stop_hand_med') is not None:
+        add(f'| 触及 -20% 止损线的中位手数（仅统计触发路径） | {sf["stop_hand_med"]:.0f} 手 |')
     add(f'| 破产概率（资金 ≤ 0） | {fmt_pct(sf["ruin"])} |')
     add('')
     add('> 平注每手只占初始资金 2%，所以在这个参数下破产概率接近 0；放大风险的是按资金比例下注（3B）和负追（3D）。')
@@ -1673,6 +1694,10 @@ def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, d
     add(f'| 期末低于初始资金 10,000 的概率 | {fmt_pct(sfr["p_loss"])} |')
     add(f'| 最大回撤中位数 / 95% 分位 | {fmt_pct(sfr["dd_p50"])} / {fmt_pct(sfr["dd_p95"])} |')
     add(f'| 触及 -20% 止损线概率 | {fmt_pct(sfr["hit_stop"])} |')
+    if sfr.get('stop_hand_med') is not None:
+        add(f'| 触及 -20% 止损线的中位手数（仅统计触发路径） | {sfr["stop_hand_med"]:.0f} 手 |')
+    if sfr.get('ruin_hand_med') is not None:
+        add(f'| 破产（资金 ≤ 1）的中位手数 | {sfr["ruin_hand_med"]:.0f} 手 |')
     add(f'| 破产概率（资金 ≤ 1） | {fmt_pct(sfr["ruin"])} |')
     add('')
     add('> 注意：i.i.d. bootstrap 假设各手独立，会低估『负追加注 + 连败』的尾部风险；'
@@ -1708,10 +1733,13 @@ def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, d
             f'初始 50 单位、单场 {args.horizon} 手、命中率 p={fmt_pct(hit_all)}、{sims.get("prog_iters", 0):,} 次模拟。'
             f'系统缆式定义来源：{sims.get("prog_source", "")}。')
         add('')
-        add('| 缆式 | 来源 | 模式 | 注码序列 | 破产概率 | 期末中位 | 盈利场次 | 峰值中位 | 回撤中位 | 回撤95% | 最长连败(中/P95) | 到达破产中位手数 |')
+        add('| 缆式 | 来源 | 模式 | 注码序列 | 破产概率 | 期末中位 | 盈利场次 | 峰值中位 | 回撤中位 | 回撤95% | 最长连败(中/P95) | 到达破产(中位/均值) |')
         add('|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|')
         for p in prog19:
-            rh = f'{p["ruin_hand_med"]:.0f}' if p['ruin_hand_med'] is not None else '—'
+            if p['ruin_hand_med'] is not None:
+                rh = f'{p["ruin_hand_med"]:.0f}/{p.get("ruin_hand_mean", p["ruin_hand_med"]):.0f}'
+            else:
+                rh = '—'
             seq_str = '-'.join(str(x) for x in p['sequence'])
             add(f'| {p["name"]} | {p.get("source", "系统")} | {MODE_LABEL.get(p["mode"], p["mode"])} | {seq_str} | {fmt_pct(p["ruin"])} | '
                 f'{p["p50"]:.1f} | {fmt_pct(p["p_profit"])} | {p["peak_p50"]:.1f} | {fmt_pct(p["dd_p50"])} | {fmt_pct(p["dd_p95"])} | '
@@ -1851,7 +1879,9 @@ def build_report(data_path, data, sessions, recs, args, strat_rows, q_b, sims, d
     add('- **缆式模拟（3E）**：按 `index.html` 中 `ProgressionRegistry / ProgressionManager` 的状态机（负追/楼梯/孖宝/循环/正序胜进 5 种模式）'
         '逐手复制，并补充 5 套经典注码法参考基线（马丁 1-2-4-8 / Paroli 1-2-4 / D\'Alembert 楼梯 / 1-3-2-6 / 斐波那契输进1赢退2）；'
         '每手独立按命中率 p 抽胜负；固定基码 1 单位，未计系统里「基码按资金比例锁定」与单注上限 15%/20%。'
-        '峰值权益 = 路径内最高权益；最长连败 = 路径内最多连续未中手数；盈利场次 = 期末权益高于初始 50 单位的比例。')
+        '峰值权益 = 路径内最高权益；最长连败 = 路径内最多连续未中手数；盈利场次 = 期末权益高于初始 50 单位的比例。'
+        '到达破产(中位/均值) = 触发破产路径的统计；「下一手注码 > 当前权益」即判破产/断缆（保守口径，'
+        '避免 adequatica 指出的"加注额超本金仍继续/仍以盈利离场"的模拟缺陷）。')
     add('- **观察样本风险指标（3F）**：Profit Factor = 总盈利 ÷ 总亏损；最大回撤 = 累计单位盈亏曲线从峰值到谷底的最大跌幅；'
         'Recovery Factor = 净盈亏 ÷ 最大回撤（正值表示已回补回撤）。')
     add('- **数学基准（§8 / math_baseline.md）**：8/6 副牌、标准补牌规则——默认穷举所有点数组合按无放回超几何概率加权（精确值），'
