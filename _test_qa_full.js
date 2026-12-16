@@ -2976,6 +2976,138 @@ test('36.8 openReview 集成扇形图与「我在这」卡（含空态与默认�
 });
 
 // ============================================================
+// Suite 37: 练习准确率热力图（龙长 / 上一手方向 / 三路对照）+ 移动端适配
+// ============================================================
+console.log('--- Suite 37: 练习准确率热力图 + 移动端适配 ---');
+
+test('37.1 practiceHeatmapContext 龙长 / 上一手方向 / 三路对照', function() {
+  assertEquals(practiceHeatmapContext([]), null, 'empty prefix -> null');
+  assertEquals(practiceHeatmapContext(['T', 'T']), null, 'ties only -> null');
+  var c1 = practiceHeatmapContext(['B']);
+  assertEquals(c1.streakKey, 's1');
+  assertEquals(c1.lastDir, 'B');
+  assertEquals(c1.threeKey, 'na');
+  var c2 = practiceHeatmapContext(['B', 'P', 'P', 'T', 'P']);
+  assertEquals(c2.streakKey, 's34', 'run 3 -> s34');
+  assertEquals(c2.lastDir, 'P');
+  var c3 = practiceHeatmapContext(['B', 'P', 'B', 'P', 'B']);
+  assertEquals(c3.streakKey, 's1', 'alternating -> s1');
+  var c4 = practiceHeatmapContext(['B', 'B', 'B', 'B', 'B']);
+  assertEquals(c4.streakKey, 's5', 'run 5 -> s5');
+  var c5 = practiceHeatmapContext(['B', 'B', 'P', 'P']);
+  assertEquals(c5.streakKey, 's2', 'run 2 -> s2');
+  assertEquals(c5.lastDir, 'P');
+  // 三路：列长 [1,2,3,4,5] → 三路同红；[1,2,3,4,1] → 三路同蓝；[1,2,3,4,2] → 分歧
+  var rAllR = ['B', 'P', 'P', 'B', 'B', 'B', 'P', 'P', 'P', 'P', 'B', 'B', 'B', 'B', 'B'];
+  var rAllB = ['B', 'P', 'P', 'B', 'B', 'B', 'P', 'P', 'P', 'P', 'B'];
+  var rMix = ['B', 'P', 'P', 'B', 'B', 'B', 'P', 'P', 'P', 'P', 'B', 'B'];
+  assertEquals(practiceHeatmapContext(rAllR).threeKey, 'allR');
+  assertEquals(practiceHeatmapContext(rAllB).threeKey, 'allB');
+  assertEquals(practiceHeatmapContext(rMix).threeKey, 'mixed');
+  assertEquals(practiceHeatmapContext(['B', 'P', 'P']).threeKey, 'na', '<3 cols -> na');
+});
+
+test('37.2 practiceHeatmapData 分组聚合（和局不计 / 首手跳过 / 双方计数）', function() {
+  var p = {
+    road: ['B', 'P', 'B', 'P', 'B', 'B', 'P', 'P', 'P', 'B'],
+    history: [
+      { hand: 1, outcome: 'B', userWin: null, adviceWin: null },
+      { hand: 2, outcome: 'P', userPick: 'B', userWin: false, adviceAction: 'P', adviceWin: true },
+      { hand: 3, outcome: 'B', userPick: 'B', userWin: true, adviceAction: 'P', adviceWin: false },
+      { hand: 4, outcome: 'T', userPick: 'B', userWin: null, adviceWin: null },
+      { hand: 5, outcome: 'B', userPick: 'P', userWin: false, adviceAction: 'B', adviceWin: false },
+      { hand: 7, outcome: 'B', userPick: 'B', userWin: true, adviceAction: 'B', adviceWin: true }
+    ]
+  };
+  var d = practiceHeatmapData(p);
+  assertEquals(d.total, 4, 'h2,h3,h5,h7 counted');
+  assertEquals(d.sections.length, 3);
+  function bucket(secKey, bKey) {
+    var sec = d.sections.filter(function(s) { return s.key === secKey; })[0];
+    return sec.buckets.filter(function(b) { return b.key === bKey; })[0];
+  }
+  var s1 = bucket('streak', 's1');
+  assertEquals(s1.userN, 3); assertEquals(s1.userHits, 1);
+  assertEquals(s1.advN, 3); assertEquals(s1.advHits, 1);
+  var s2 = bucket('streak', 's2');
+  assertEquals(s2.userN, 1); assertEquals(s2.userHits, 1);
+  assertEquals(s2.advN, 1); assertEquals(s2.advHits, 1);
+  assertEquals(bucket('streak', 's34').userN, 0);
+  assertEquals(bucket('lastDir', 'B').userN, 2);
+  assertEquals(bucket('lastDir', 'B').userHits, 1);
+  assertEquals(bucket('lastDir', 'B').advHits, 2);
+  assertEquals(bucket('lastDir', 'P').userN, 2);
+  assertEquals(bucket('lastDir', 'P').userHits, 1);
+  assertEquals(bucket('lastDir', 'P').advHits, 0);
+  assertEquals(bucket('three', 'allR').userN, 1, 'h7 prefix 5 cols allR');
+  assertEquals(bucket('three', 'allR').userHits, 1);
+  assertEquals(bucket('three', 'na').userN, 3);
+  assertEquals(practiceHeatmapData(null).total, 0);
+  assertEquals(practiceHeatmapData(null).sections.length, 3);
+});
+
+test('37.3 practiceHeatmapCellBg 色阶与 practiceHeatmapHTML 渲染', function() {
+  assertEquals(practiceHeatmapCellBg(null, 0), 'rgba(255,255,255,0.03)');
+  assertEquals(practiceHeatmapCellBg(0.5, 10), 'rgba(255,255,255,0.05)');
+  assert(practiceHeatmapCellBg(0.8, 10).indexOf('rgba(57,135,229,') === 0, 'above 50% -> blue');
+  assert(practiceHeatmapCellBg(0.2, 10).indexOf('rgba(230,103,103,') === 0, 'below 50% -> red');
+  function alphaOf(s) { return parseFloat(s.split(',')[3]); }
+  assert(alphaOf(practiceHeatmapCellBg(0.8, 10)) > alphaOf(practiceHeatmapCellBg(0.8, 4)), 'n<10 lighter');
+  assert(alphaOf(practiceHeatmapCellBg(0.8, 10)) > alphaOf(practiceHeatmapCellBg(0.55, 10)), 'bigger deviation stronger');
+  assertEquals(practiceHeatmapHTML(null), '', 'null -> empty');
+  assertEquals(practiceHeatmapHTML({ road: ['B'], history: [{ hand: 1, outcome: 'T', userWin: null, adviceWin: null }] }), '', 'no samples -> empty');
+  var p = {
+    road: ['B', 'P', 'B', 'P', 'B', 'B', 'P', 'P', 'P', 'B'],
+    history: [
+      { hand: 2, outcome: 'P', userWin: false, adviceWin: true },
+      { hand: 3, outcome: 'B', userWin: true, adviceWin: false },
+      { hand: 5, outcome: 'B', userWin: false, adviceWin: false }
+    ]
+  };
+  var h = practiceHeatmapHTML(p);
+  assert(h.indexOf('准确率热力图') >= 0, 'title');
+  assert(h.indexOf('prac-hm-cell') >= 0 && h.indexOf('prac-hm-grid') >= 0, 'cells & grid');
+  assert(h.indexOf('龙长（揭示前同向连续手数）') >= 0, 'streak section');
+  assert(h.indexOf('上一手方向') >= 0, 'last direction section');
+  assert(h.indexOf('三路对照（大眼 / 小路 / 蟑螂末点）') >= 0, 'three-road section');
+  assert(h.indexOf('33%') >= 0, 'rate 1/3 rounded');
+  assert(h.indexOf('你 1/3') >= 0 && h.indexOf('引擎 1/3') >= 0, 'counts shown');
+  assert(h.indexOf('—') >= 0, 'empty bucket placeholder');
+  assert(h.indexOf('title="') >= 0, 'hover tip');
+  assert(!/NaN|undefined|Infinity/.test(h), 'no NaN/undefined');
+});
+
+test('37.4 renderPracticeModal 集成热力图（10 手练习 → 面板含热力图）', function() {
+  resetAll();
+  practiceNewShoe(42);
+  for (var i = 0; i < 10; i++) {
+    _practice.userPick = (i % 2 === 0) ? 'B' : 'P';
+    practiceStep(1);
+  }
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    renderPracticeModal();
+    var h = cache['modalBody'].innerHTML;
+    assert(h.indexOf('准确率热力图') >= 0, 'heatmap rendered in modal');
+    assert(h.indexOf('prac-hm-cell') >= 0, 'heatmap cells present');
+    assert(h.indexOf('三路对照') >= 0, 'three-road section present');
+    assert(!/NaN|undefined|Infinity/.test(h), 'modal html clean');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+});
+
+test('37.5 移动端适配 CSS（≤480px 热力图网格 / 图表 SVG 自适应）', function() {
+  assert(html.indexOf('.bps-hm {') >= 0 && html.indexOf('.prac-hm-grid {') >= 0, 'heatmap CSS present');
+  assert(html.indexOf('repeat(auto-fit, minmax(92px, 1fr))') >= 0, 'desktop grid minmax');
+  assert(html.indexOf('repeat(auto-fit, minmax(76px, 1fr))') >= 0, 'mobile grid minmax 76px');
+  assert(html.indexOf('.bps-chart svg { display: block; width: 100%; height: auto; }') >= 0, 'svg responsive');
+  assert(html.indexOf('.bps-hm { padding: 6px 6px; }') >= 0, 'mobile heatmap padding');
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

@@ -611,6 +611,22 @@ body {
 .bpc-hit { fill: transparent; }
 .bpc-card-title { font-size: 11px; font-weight: bold; color: var(--chart-ink2); margin: 0 0 4px 0; }
 .bpc-empty { font-size: 11px; color: var(--chart-muted); padding: 10px 0; text-align: center; }
+/* ===== 练习准确率热力图（div 网格；数字/悬停为准，色深仅辅助） ===== */
+.bps-hm { background: var(--chart-surface); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.prac-hm-title { font-size: 10px; color: var(--chart-ink2); margin: 6px 0 3px 0; }
+.prac-hm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 4px; }
+.prac-hm-cell { border-radius: 6px; padding: 4px 5px; text-align: center; border: 1px solid rgba(255,255,255,0.06); min-width: 0; }
+.prac-hm-label { font-size: 10px; color: var(--chart-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prac-hm-rate { font-size: 13px; font-weight: bold; color: var(--chart-ink); font-variant-numeric: tabular-nums; }
+.prac-hm-sub { font-size: 9px; color: var(--chart-ink2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 480px) {
+  .bps-hm { padding: 6px 6px; }
+  .bps-hm .bpc-card-title { font-size: 10px; }
+  .prac-hm-grid { grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 3px; }
+  .prac-hm-cell { padding: 3px 4px; }
+  .prac-hm-rate { font-size: 12px; }
+  .prac-hm-sub { font-size: 8px; letter-spacing: -0.2px; }
+}
 </style>
 </head>
 <body>
@@ -11517,6 +11533,128 @@ function buildPracticeAccuracySVG(practice) {
 }
 
 // ============================================================
+// 练习准确率热力图（借 blackjack trainer 的 accuracy heatmap 思路）
+// 按「揭示前路形」分组统计你的猜测与引擎建议命中率：
+//   龙长（当前同向连续非和手数 1 / 2 / 3–4 / 5+）
+//   上一手方向（庄 / 闲）
+//   三路对照（大眼/小路/蟑螂末点：同红 / 同蓝 / 分歧 / 数据不足）
+// 色深 = 偏离 50% 的程度 × 样本可信度（样本 < 10 减淡）；数字与悬停文字同时表达，颜色不单独承载信息。
+// ============================================================
+var PRACTICE_HM_SECTIONS = [
+  { key: 'streak', title: '龙长（揭示前同向连续手数）', buckets: [
+    { key: 's1', label: '1（单跳）' }, { key: 's2', label: '2' }, { key: 's34', label: '3–4' }, { key: 's5', label: '5+' }
+  ] },
+  { key: 'lastDir', title: '上一手方向', buckets: [
+    { key: 'B', label: '庄' }, { key: 'P', label: '闲' }
+  ] },
+  { key: 'three', title: '三路对照（大眼 / 小路 / 蟑螂末点）', buckets: [
+    { key: 'allR', label: '三路同红' }, { key: 'allB', label: '三路同蓝' }, { key: 'mixed', label: '分歧' }, { key: 'na', label: '数据不足' }
+  ] }
+];
+
+// 揭示前路形：同向连续长度 / 上一手方向 / 三路末点对照
+function practiceHeatmapContext(prefix) {
+  var seq = [];
+  var src = prefix || [];
+  for (var i = 0; i < src.length; i++) {
+    if (src[i] === 'B' || src[i] === 'P') seq.push(src[i]);
+  }
+  if (!seq.length) return null;
+  var lastDir = seq[seq.length - 1];
+  var run = 1;
+  for (var j = seq.length - 2; j >= 0 && seq[j] === lastDir; j--) run++;
+  var streakKey = run === 1 ? 's1' : (run === 2 ? 's2' : (run <= 4 ? 's34' : 's5'));
+  var threeKey = 'na';
+  var cols = buildColumns(src);
+  if (cols.length >= 3) {
+    var last = cols[cols.length - 1];
+    var be = compareRoad(last, cols[cols.length - 2]);
+    var sm = cols.length >= 4 ? compareRoad(last, cols[cols.length - 3]) : null;
+    var cr = cols.length >= 5 ? compareRoad(last, cols[cols.length - 4]) : null;
+    if (be && sm && cr) threeKey = (be === sm && sm === cr) ? (be === 'R' ? 'allR' : 'allB') : 'mixed';
+  }
+  return { streakKey: streakKey, lastDir: lastDir, threeKey: threeKey };
+}
+
+// 聚合练习历史：按分组统计「你的猜测」与「引擎建议」命中（和局不计）
+function practiceHeatmapData(practice) {
+  var hist = (practice && practice.history) ? practice.history : [];
+  var road = (practice && practice.road) ? practice.road : [];
+  var sections = [];
+  for (var si = 0; si < PRACTICE_HM_SECTIONS.length; si++) {
+    var def = PRACTICE_HM_SECTIONS[si];
+    var buckets = [];
+    for (var bi = 0; bi < def.buckets.length; bi++) {
+      buckets.push({ key: def.buckets[bi].key, label: def.buckets[bi].label, userN: 0, userHits: 0, advN: 0, advHits: 0 });
+    }
+    sections.push({ key: def.key, title: def.title, buckets: buckets });
+  }
+  var total = 0;
+  for (var i = 0; i < hist.length; i++) {
+    var h = hist[i];
+    if (!h || h.outcome === 'T') continue;
+    var hasU = (h.userWin !== null && h.userWin !== undefined);
+    var hasA = (h.adviceWin !== null && h.adviceWin !== undefined);
+    if (!hasU && !hasA) continue;
+    var ctx = practiceHeatmapContext(road.slice(0, Math.max(0, (h.hand || 0) - 1)));
+    if (!ctx) continue;
+    total++;
+    var keys = [ctx.streakKey, ctx.lastDir, ctx.threeKey];
+    for (var s2 = 0; s2 < sections.length; s2++) {
+      var list = sections[s2].buckets;
+      for (var b2 = 0; b2 < list.length; b2++) {
+        if (list[b2].key !== keys[s2]) continue;
+        if (hasU) { list[b2].userN++; if (h.userWin) list[b2].userHits++; }
+        if (hasA) { list[b2].advN++; if (h.adviceWin) list[b2].advHits++; }
+      }
+    }
+  }
+  return { sections: sections, total: total };
+}
+
+// 单元格底色：蓝=高于 50% / 红=低于 50%，透明度随偏离程度与样本量（n<10 减淡）变化
+function practiceHeatmapCellBg(rate, n) {
+  if (rate === null || n <= 0) return 'rgba(255,255,255,0.03)';
+  if (rate === 0.5) return 'rgba(255,255,255,0.05)';
+  var strength = Math.min(1, Math.abs(rate - 0.5) / 0.2);
+  var conf = Math.min(1, n / 10);
+  var alpha = (0.10 + 0.50 * strength * conf).toFixed(2);
+  return rate > 0.5 ? 'rgba(57,135,229,' + alpha + ')' : 'rgba(230,103,103,' + alpha + ')';
+}
+
+function practiceHeatmapHTML(practice) {
+  var data = practiceHeatmapData(practice);
+  if (!data.total) return '';
+  var html = '<div class="bps-hm">';
+  html += '<div class="bpc-card-title">🎯 准确率热力图 <span style="font-weight:normal;color:var(--chart-muted);">（按揭示前路形分组 · 蓝=高于 50% / 红=低于 50% · 样本 < 10 颜色减淡 · 数字为准）</span></div>';
+  for (var si = 0; si < data.sections.length; si++) {
+    var sec = data.sections[si];
+    html += '<div class="prac-hm-title">' + chartEscape(sec.title) + '</div>';
+    html += '<div class="prac-hm-grid">';
+    for (var bi = 0; bi < sec.buckets.length; bi++) {
+      var b = sec.buckets[bi];
+      var rate = null, n = 0;
+      if (b.userN > 0) { rate = b.userHits / b.userN; n = b.userN; }
+      else if (b.advN > 0) { rate = b.advHits / b.advN; n = b.advN; }
+      var rateTxt = rate === null ? '—' : (rate * 100).toFixed(0) + '%';
+      var uTxt = b.userN ? (b.userHits + '/' + b.userN) : '—';
+      var aTxt = b.advN ? (b.advHits + '/' + b.advN) : '—';
+      var tip = sec.title + ' · ' + b.label
+        + ' · 你 ' + (b.userN ? b.userHits + '/' + b.userN + '（' + (b.userHits / b.userN * 100).toFixed(1) + '%）' : '无样本')
+        + ' · 引擎 ' + (b.advN ? b.advHits + '/' + b.advN + '（' + (b.advHits / b.advN * 100).toFixed(1) + '%）' : '无样本');
+      html += '<div class="prac-hm-cell" style="background:' + practiceHeatmapCellBg(rate, n) + ';" title="' + chartEscape(tip) + '">';
+      html += '<div class="prac-hm-label">' + chartEscape(b.label) + '</div>';
+      html += '<div class="prac-hm-rate">' + rateTxt + '</div>';
+      html += '<div class="prac-hm-sub">你 ' + uTxt + ' · 引擎 ' + aTxt + '</div>';
+      html += '</div>';
+    }
+    html += '</div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+// ============================================================
 // 靴库：浏览观察靴 / 历史会话，选一靴回放进练习模式（只读，不改数据）
 // ============================================================
 function buildShoeLibraryHTML() {
@@ -11705,6 +11843,7 @@ function renderPracticeModal() {
       '<span style="display:inline-block;width:14px;height:2px;background:var(--chart-s2);vertical-align:middle;margin:0 4px 0 12px;"></span>你的猜测</div>';
     html += buildPracticeAccuracySVG(p);
     html += '</div>';
+    html += practiceHeatmapHTML(p);
   }
   // 错题本 / 全部记录
   if (p.history && p.history.length > 0) {
