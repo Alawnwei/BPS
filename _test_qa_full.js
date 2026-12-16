@@ -1957,6 +1957,159 @@ test('28.5 设置-数据管理含 CSV 导出按钮', function() {
 });
 
 // ============================================================
+// Suite 29: P0-1 钱包理论 EV 对照 + 促销 EV 计算器 / P0-2 复盘 SVG 图表
+// ============================================================
+console.log('--- Suite 29: 钱包理论EV对照 + 促销EV计算器 + 复盘图表 ---');
+
+test('29.1 walletTheoryComparison 实际 vs 理论（B / 和 / 龙7）', function() {
+  resetAll();
+  state.walletSettings = { rebateMode: 'flow', rebateRate: 0.5 }; // 0.5%
+  state.walletLog = [
+    { id: 1, side: 'B', amount: 100, outcome: 'B', net: 95 },
+    { id: 2, side: 'B', amount: 100, outcome: 'P', net: -100 },
+    { id: 3, side: 'T', amount: 10, outcome: 'T', payout: 8, net: 80 },
+    { id: 4, side: 'Dragon7', amount: 10, outcome: 'MISS', payout: 40, net: -10 }
+  ];
+  var rows = walletTheoryComparison();
+  assertEquals(rows.length, 3, 'B / T / Dragon7 rows');
+  var b = rows[0];
+  assertEquals(b.side, 'B');
+  assertEquals(b.count, 2);
+  assertEquals(b.turnover, 200);
+  assert(Math.abs(b.net - (-5)) < 1e-9, 'B net -5');
+  assert(Math.abs(b.theory - 0.0106) < 1e-9, 'B theory 1.06%');
+  assert(Math.abs(b.actual - 0.025) < 1e-9, 'B actual 2.5%');
+  assert(Math.abs(b.rebate - 1.0) < 1e-9, 'B rebate 0.5%*200');
+  assert(Math.abs(b.afterRebate - 0.02) < 1e-9, 'B after rebate 2%');
+  assert(Math.abs(b.diff - (0.025 - 0.0106)) < 1e-9, 'B diff');
+  var t = rows[1];
+  assertEquals(t.side, 'T');
+  assert(Math.abs(t.theory - (1 - 9 * 0.095156)) < 1e-9, 'T theory @8:1 ≈ 14.36%');
+  var d7 = rows[2];
+  assertEquals(d7.side, 'Dragon7');
+  assert(Math.abs(d7.theory - (1 - 41 * 0.022534)) < 1e-9, 'D7 theory @40:1 ≈ 7.61%');
+  state.walletLog = [];
+  state.walletSettings = { rebateMode: 'flow', rebateRate: 0 };
+});
+
+test('29.2 evCalcCompute 促销赔率 EV 计算', function() {
+  var r = evCalcCompute('T', 8);
+  assert(Math.abs(r.ev - (0.095156 * 8 - 0.904844)) < 1e-9, 'tie 8:1 EV');
+  assert(r.ev < 0 && r.verdict.indexOf('−EV') >= 0, 'tie 8:1 is -EV');
+  assert(Math.abs(r.fairPayout - (1 - 0.095156) / 0.095156) < 1e-9, 'fair payout');
+  var r2 = evCalcCompute('T', 10);
+  assert(r2.ev > 0 && r2.verdict.indexOf('+EV') >= 0, 'tie 10:1 promo is +EV');
+  var r3 = evCalcCompute('Dragon7', 40);
+  assert(Math.abs(r3.ev - (0.022534 * 40 - 0.977466)) < 1e-9, 'D7 40:1 EV');
+  assert(r3.ev < 0, 'D7 40:1 -EV');
+  var r4 = evCalcCompute('Dragon7', 50);
+  assert(r4.ev > 0, 'D7 50:1 +EV');
+  var r5 = evCalcCompute('Panda8', 25);
+  assert(Math.abs(r5.ev - (0.034543 * 25 - 0.965457)) < 1e-9, 'P8 25:1 EV');
+  var r6 = evCalcCompute('Pair', 11);
+  assert(Math.abs(r6.p - 6448 / 86320) < 1e-12, 'pair probability');
+  assert(r6.ev < 0, 'pair 11:1 -EV');
+  assertEquals(evCalcCompute('unknown', 8), null);
+  assertEquals(evCalcCompute('T', -1), null);
+});
+
+test('29.3 promoEvChange 重置默认赔率并渲染结果', function() {
+  resetAll();
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    cache['promoEvKind'] = mkEl(); cache['promoEvKind'].value = 'Dragon7';
+    cache['promoEvPayout'] = mkEl();
+    cache['promoEvResult'] = mkEl();
+    promoEvChange(true);
+    assertEquals(cache['promoEvPayout'].value, 40, 'default payout reset to 40');
+    assert(cache['promoEvResult'].innerHTML.indexOf('EV') >= 0, 'result rendered');
+    assert(cache['promoEvResult'].innerHTML.indexOf('−EV') >= 0, '40:1 shows -EV');
+    cache['promoEvPayout'].value = '50';
+    promoEvChange(false);
+    assert(cache['promoEvResult'].innerHTML.indexOf('+EV') >= 0, '50:1 shows +EV');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+});
+
+test('29.4 buildEquityCurveSVG 空数据占位 + 正常渲染', function() {
+  resetAll();
+  assert(buildEquityCurveSVG().indexOf('数据不足') >= 0, 'empty placeholder');
+  state.sessionLog = [
+    { isPreload: false, actualResult: 'B', profitImpact: 100 },
+    { isPreload: false, actualResult: 'P', profitImpact: -50 },
+    { isPreload: false, actualResult: 'T', profitImpact: 0 },
+    { isPreload: false, actualResult: 'B', profitImpact: 30 },
+    { isPreload: false, actualResult: 'P', profitImpact: -10 }
+  ];
+  var svg = buildEquityCurveSVG();
+  assert(svg.indexOf('<svg') >= 0 && svg.indexOf('bpc-line') >= 0, 'has line');
+  assert(svg.indexOf('bpc-area') >= 0 && svg.indexOf('bpc-end') >= 0, 'area + end dot');
+  assert(svg.indexOf('<title>') >= 0, 'hover titles');
+  assert(svg.indexOf('+70') >= 0, 'end label cumulative +70');
+  state.sessionLog = [];
+});
+
+test('29.5 buildSessionPLBarSVG 会话盈亏柱状图（发散蓝/红）', function() {
+  resetAll();
+  assert(buildSessionPLBarSVG().indexOf('暂无已完成会话') >= 0, 'empty placeholder');
+  state.completedSessions = [
+    { profitLoss: 120 }, { profitLoss: -80 }, { profitLoss: 0 }, { profitLoss: 45 }
+  ];
+  var svg = buildSessionPLBarSVG();
+  assert(svg.indexOf('<svg') >= 0, 'svg');
+  assert(svg.indexOf('bpc-bar-pos') >= 0 && svg.indexOf('bpc-bar-neg') >= 0, 'pos & neg bars');
+  assert(svg.indexOf('会话 #1 · 盈亏 +120') >= 0, 'pos bar hover');
+  assert(svg.indexOf('会话 #2 · 盈亏 -80') >= 0, 'neg bar hover');
+  assertEquals((svg.match(/<path /g) || []).length, 3, '3 non-zero bars');
+  state.completedSessions = [];
+});
+
+test('29.6 buildStrategySparklineCardsHTML 策略近30手滚动命中率', function() {
+  resetAll();
+  assertEquals(buildStrategySparklineCardsHTML(), '', 'empty without logs');
+  state.sessionLog = [];
+  for (var i = 0; i < 32; i++) {
+    state.sessionLog.push({ isPreload: false, actualResult: (i % 2 === 0) ? 'B' : 'P',
+      recommendation: { strategy: '测试策略A', action: 'B' } });
+  }
+  var outHtml = buildStrategySparklineCardsHTML();
+  assert(outHtml.indexOf('测试策略A') >= 0, 'strategy label');
+  assert(outHtml.indexOf('bpc-spark') >= 0 && outHtml.indexOf('<svg') >= 0, 'sparkline svg');
+  assert(outHtml.indexOf('50.0%') >= 0, 'last rolling rate 15/30 = 50%');
+  state.sessionLog = [];
+});
+
+test('29.7 openReview/openWallet 集成新模块不抛异常 + CSS 存在', function() {
+  resetAll();
+  state.completedSessions = [{
+    startTime: Date.now() - 5000, endTime: Date.now(), road: ['B', 'P'], profitLoss: 50, isLiveMode: true, preloadCount: 0,
+    sessionLog: [
+      { isPreload: false, actualResult: 'B', profitImpact: 95, recommendation: { strategy: '策略X', action: 'B' } },
+      { isPreload: false, actualResult: 'P', profitImpact: -45, recommendation: { strategy: '策略X', action: 'P' } }
+    ],
+    sessionStats: { roundsPlayed: 2, roundsWon: 1, roundsLost: 1, roundsTied: 0, strategyStats: {}, profitLoss: 50 },
+    chaseStats: {}, initCapital: 10000, finalCapital: 10050
+  }];
+  state.sessionLog = []; state.road = [];
+  state.walletLog = [{ id: 1, side: 'B', amount: 100, outcome: 'B', net: 95, ts: '2026-12-16' }];
+  state.walletSettings = { rebateMode: 'flow', rebateRate: 0.5 };
+  var threw = null;
+  try {
+    openReview();
+    openWallet();
+  } catch (e) {
+    threw = e;
+  }
+  assert(!threw, 'no throw: ' + (threw && threw.stack));
+  assert(html.indexOf('bps-chart') >= 0 && html.indexOf('bpc-line') >= 0, 'chart CSS present');
+  assert(html.indexOf('--chart-s1') >= 0, 'chart palette CSS vars present');
+  state.walletLog = []; state.completedSessions = [];
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

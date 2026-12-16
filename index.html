@@ -576,6 +576,35 @@ body {
   padding: 10px 18px;
   font-size: 14px;
 }
+
+/* ===== 复盘图表（dataviz；暗色表面 #16213e，配色经 validate_palette 校验） ===== */
+.bps-chart {
+  --chart-surface: #16213e;
+  --chart-ink: #e8eef8;
+  --chart-ink2: #b9c6da;
+  --chart-muted: #8fa0b8;
+  --chart-grid: #26385a;
+  --chart-axis: #3a4e73;
+  --chart-s1: #3987e5;   /* 单系列 / 正（蓝） */
+  --chart-neg: #e66767;  /* 负（红）— 与蓝构成 CVD 安全的发散对 */
+}
+.bps-chart svg { display: block; width: 100%; height: auto; }
+.bpc-grid { stroke: var(--chart-grid); stroke-width: 1; }
+.bpc-axis { stroke: var(--chart-axis); stroke-width: 1; }
+.bpc-zero { stroke: var(--chart-axis); stroke-width: 1; }
+.bpc-tick { fill: var(--chart-muted); font-size: 10px; font-family: inherit; font-variant-numeric: tabular-nums; }
+.bpc-line { fill: none; stroke: var(--chart-s1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.bpc-area { fill: var(--chart-s1); opacity: 0.10; }
+.bpc-end { fill: var(--chart-s1); stroke: var(--chart-surface); stroke-width: 2; }
+.bpc-label { fill: var(--chart-ink); font-size: 10px; font-family: inherit; }
+.bpc-label2 { fill: var(--chart-ink2); font-size: 10px; font-family: inherit; }
+.bpc-bar-pos { fill: var(--chart-s1); }
+.bpc-bar-neg { fill: var(--chart-neg); }
+.bpc-spark { fill: none; stroke: var(--chart-s1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.bpc-dot { fill: var(--chart-s1); stroke: var(--chart-surface); stroke-width: 2; }
+.bpc-hit { fill: transparent; }
+.bpc-card-title { font-size: 11px; font-weight: bold; color: var(--chart-ink2); margin: 0 0 4px 0; }
+.bpc-empty { font-size: 11px; color: var(--chart-muted); padding: 10px 0; text-align: center; }
 </style>
 </head>
 <body>
@@ -10419,6 +10448,111 @@ function walletStats() {
   s.avgNetPerBet = s.count > 0 ? (s.netTotal / s.count) : 0;
   return s;
 }
+
+// ============================================================
+// 钱包「实际 vs 理论」EV 对照 + 促销赔率 EV 计算器
+// 理论概率（8 副牌精确值，见 math_baseline.md）：
+//   庄 −1.06%、闲 −1.24%、和 14.36%(8:1)、免佣 EZ 庄 −1.018%、
+//   庄对/闲对 7.4699%、龙7 2.2534%(40:1)、熊8 3.4543%(25:1)
+// ============================================================
+function walletTheoryComparison() {
+  var log = state.walletLog || [];
+  var rate = ((state.walletSettings || {}).rebateRate || 0) / 100;
+  var mode = (state.walletSettings || {}).rebateMode || 'flow';
+  var order = ['B', 'Bez', 'P', 'T', 'Dragon7', 'Panda8'];
+  var def = {
+    B: { label: '庄·5%佣', fixedEdge: 0.0106 },
+    Bez: { label: '庄·免佣EZ', fixedEdge: 0.01018 },
+    P: { label: '闲', fixedEdge: 0.0124 },
+    T: { label: '和(自定义赔率)', p: 0.095156, defPayout: 8 },
+    Dragon7: { label: '边注 Dragon7', p: 0.022534, defPayout: 40 },
+    Panda8: { label: '边注 Panda8', p: 0.034543, defPayout: 25 }
+  };
+  var map = {};
+  for (var i = 0; i < log.length; i++) {
+    var e = log[i];
+    var side = e && e.side;
+    if (!side || !def[side]) continue;
+    var a = Number(e.amount) || 0;
+    if (!map[side]) map[side] = { side: side, label: def[side].label, count: 0, turnover: 0, net: 0, edgeSum: 0 };
+    var b = map[side];
+    var net = (typeof e.net === 'number') ? e.net : walletSettle(e);
+    var edge;
+    if (def[side].fixedEdge != null) {
+      edge = def[side].fixedEdge;
+    } else {
+      var po = Number(e.payout);
+      if (!(po > 0)) po = def[side].defPayout;
+      edge = 1 - (po + 1) * def[side].p; // 理论庄家优势（正=庄家占优=玩家负 EV）
+    }
+    b.count++; b.turnover += a; b.net += net; b.edgeSum += edge * a;
+  }
+  var rows = [];
+  for (var oi = 0; oi < order.length; oi++) {
+    var key = order[oi];
+    var b2 = map[key];
+    if (!b2 || b2.turnover <= 0) continue;
+    var theory = b2.edgeSum / b2.turnover;
+    var actual = -b2.net / b2.turnover; // 实际现金损耗率（正=亏）
+    var rebate = (mode === 'loss') ? rate * Math.max(-b2.net, 0) : rate * b2.turnover;
+    var after = -(b2.net + rebate) / b2.turnover;
+    rows.push({
+      side: key, label: b2.label, count: b2.count, turnover: b2.turnover, net: b2.net,
+      theory: theory, actual: actual, rebate: rebate, afterRebate: after, diff: actual - theory
+    });
+  }
+  return rows;
+}
+
+// 促销赔率 EV 计算器（按精确理论概率）
+var PROMO_EV_KINDS = [
+  { key: 'T', label: '和局', p: 0.095156, defPayout: 8 },
+  { key: 'Pair', label: '庄对 / 闲对', p: 6448 / 86320, defPayout: 11 },
+  { key: 'Dragon7', label: '龙 7（Dragon7）', p: 0.022534, defPayout: 40 },
+  { key: 'Panda8', label: '熊 8（Panda8）', p: 0.034543, defPayout: 25 }
+];
+function evCalcCompute(kind, payout) {
+  var k = null;
+  for (var i = 0; i < PROMO_EV_KINDS.length; i++) {
+    if (PROMO_EV_KINDS[i].key === kind) k = PROMO_EV_KINDS[i];
+  }
+  if (!k) return null;
+  var b = Number(payout);
+  if (!(b >= 0)) return null;
+  var ev = k.p * b - (1 - k.p);         // 每 1 注期望
+  var edge = -ev;                       // 庄家优势（正=玩家亏）
+  var fairPayout = (1 - k.p) / k.p;     // 公平净赔（x:1）
+  var verdict = ev > 1e-12 ? '理论 +EV（促销/错误赔率，值得打）' : (Math.abs(ev) <= 1e-12 ? '公平赔率' : '理论 −EV（正常庄家优势，不值得打）');
+  return { key: k.key, label: k.label, p: k.p, payout: b, ev: ev, edge: edge, fairPayout: fairPayout,
+    breakevenProb: 1 / (b + 1), verdict: verdict };
+}
+function promoEvChange(resetPayout) {
+  var ks = document.getElementById('promoEvKind');
+  var ps = document.getElementById('promoEvPayout');
+  var out = document.getElementById('promoEvResult');
+  if (!out) return;
+  var kind = ks ? ks.value : 'T';
+  var kInfo = null;
+  for (var i = 0; i < PROMO_EV_KINDS.length; i++) {
+    if (PROMO_EV_KINDS[i].key === kind) kInfo = PROMO_EV_KINDS[i];
+  }
+  if (ps && kInfo && (resetPayout || ps.value === '' || ps.value === null || ps.value === undefined)) {
+    ps.value = kInfo.defPayout;
+  }
+  var r = evCalcCompute(kind, ps ? ps.value : (kInfo ? kInfo.defPayout : NaN));
+  if (!r) {
+    out.innerHTML = '<span style="color:#888;">请选择投注类型并输入有效的净赔（x:1 的 x）</span>';
+    return;
+  }
+  var evColor = r.ev > 0 ? '#4ecca3' : '#e94560';
+  out.innerHTML = '理论概率 <b style="color:#e8eef8;">' + (r.p * 100).toFixed(2) + '%</b>' +
+    ' · 公平净赔 <b style="color:#e8eef8;">' + r.fairPayout.toFixed(2) + ':1</b>' +
+    ' · 当前净赔 <b style="color:#e8eef8;">' + r.payout + ':1</b>' +
+    ' · 每注 EV <b style="color:' + evColor + ';">' + (r.ev >= 0 ? '+' : '') + (r.ev * 100).toFixed(2) + '%</b>' +
+    ' · <span style="color:' + evColor + ';">' + r.verdict + '</span>' +
+    '（盈亏平衡概率 ' + (r.breakevenProb * 100).toFixed(2) + '%）';
+}
+
 function walletAdvice(s) {
   var a = [];
   if (s.count < 20) a.push({ c: '#888', t: '样本不足 ' + s.count + ' 手(<20)：数字仅热身，别据此下结论——先坚持记录，别加注。' });
@@ -10567,6 +10701,28 @@ function renderWalletZones() {
     } else {
       html += '<div style="margin-top:8px;font-size:10px;color:#666;">🎲 边注自动判定：暂无录入点数的样本（点选庄/闲点数后自动统计龙7/熊8）</div>';
     }
+    // 实际 vs 理论（按流水加权的庄家优势对照）
+    var tw = walletTheoryComparison();
+    if (tw.length > 0) {
+      html += '<div style="margin-top:8px;font-size:10px;color:#888;">📐 实际 vs 理论（按流水加权；正数=亏损，负值=盈利）：</div>';
+      html += '<table style="width:100%;border-collapse:collapse;font-size:10px;margin-top:2px;font-variant-numeric:tabular-nums;">';
+      html += '<tr style="color:#888;"><td style="padding:1px 4px;">注类</td><td style="text-align:right;">手数</td><td style="text-align:right;">流水</td><td style="text-align:right;">理论优势</td><td style="text-align:right;">实际损耗率</td><td style="text-align:right;">含返水后</td><td style="text-align:right;">偏离</td></tr>';
+      for (var twi = 0; twi < tw.length; twi++) {
+        var rw = tw[twi];
+        var diffTxt = (rw.diff >= 0 ? '+' : '') + (rw.diff * 100).toFixed(2) + 'pp';
+        var diffColor = Math.abs(rw.diff) < 0.005 ? '#aaa' : (rw.diff > 0 ? '#e66767' : '#3987e5');
+        html += '<tr style="border-top:1px solid rgba(255,255,255,0.04);color:#bbb;">' +
+          '<td style="padding:1px 4px;">' + rw.label + '</td>' +
+          '<td style="text-align:right;">' + rw.count + '</td>' +
+          '<td style="text-align:right;">' + Math.round(rw.turnover).toLocaleString() + '</td>' +
+          '<td style="text-align:right;">' + (rw.theory * 100).toFixed(2) + '%</td>' +
+          '<td style="text-align:right;">' + (rw.actual * 100).toFixed(2) + '%</td>' +
+          '<td style="text-align:right;">' + (rw.afterRebate * 100).toFixed(2) + '%</td>' +
+          '<td style="text-align:right;color:' + diffColor + ';">' + diffTxt + '</td></tr>';
+      }
+      html += '</table>';
+      html += '<div style="font-size:9px;color:#666;margin-top:2px;">理论值：庄 1.06% / 免佣EZ 1.02% / 闲 1.24% / 和(8:1) 14.36% / 龙7(40:1) 7.61% / 熊8(25:1) 10.19%（和/边注按你录入的净赔动态计算）；偏离 = 实际 − 理论，小样本波动大。</div>';
+    }
     z.innerHTML = html;
   }
   // 建议
@@ -10646,12 +10802,252 @@ function openWallet() {
   html += '<span style="color:#666;">输入你的真实返水/洗码率。按流水：应得=流水×率；按净输：应得=净输×率（亏损返还类）。</span></div>';
   html += '<div id="walletStatsZone" style="background:rgba(255,255,255,0.03);border-radius:8px;padding:8px;"></div>';
   html += '<div id="walletAdviceZone" style="margin-top:6px;"></div>';
+  // 促销赔率 EV 计算器
+  html += '<div style="margin-top:8px;padding:8px;background:rgba(57,135,229,0.08);border:1px solid rgba(57,135,229,0.30);border-radius:8px;">';
+  html += '<div style="font-size:11px;font-weight:bold;color:#7fb2f0;margin-bottom:4px;">🧮 促销赔率 EV 计算器 <span style="font-weight:normal;color:#888;font-size:10px;">输入桌台给出的净赔（x:1），按精确理论概率判断是否 +EV</span></div>';
+  html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px;color:#aaa;">';
+  html += '<select id="promoEvKind" onchange="promoEvChange(true)" style="background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#e0e0e0;font-size:12px;padding:3px 6px;">';
+  for (var pei = 0; pei < PROMO_EV_KINDS.length; pei++) {
+    html += '<option value="' + PROMO_EV_KINDS[pei].key + '">' + PROMO_EV_KINDS[pei].label + ' (' + PROMO_EV_KINDS[pei].defPayout + ':1)</option>';
+  }
+  html += '</select>';
+  html += '<span>净赔</span><input id="promoEvPayout" type="number" min="0" step="0.5" value="8" oninput="promoEvChange(false)" style="width:64px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:#ffd93d;font-size:12px;padding:3px 6px;"> : 1';
+  html += '<button class="btn btn-sm" style="background:#533483;color:#fff;" onclick="promoEvChange(false)">计算</button>';
+  html += '</div>';
+  html += '<div id="promoEvResult" style="font-size:11px;color:#ccc;margin-top:4px;line-height:1.6;"></div>';
+  html += '</div>';
   html += '<div style="margin-top:10px;font-size:12px;font-weight:bold;color:#aaa;border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;">📜 最近记录</div>';
   html += '<div id="walletHistoryZone" style="max-height:220px;overflow-y:auto;margin-top:4px;"></div>';
   document.getElementById('modalBody').innerHTML = html;
   modal.classList.add('show');
   walletSyncOutcomeOptions();
   renderWalletZones();
+  promoEvChange(false);
+}
+
+// ============================================================
+// 复盘图表（内联 SVG，无外部依赖）
+// dataviz 规范：单系列蓝 #3987e5；盈亏极性用蓝↔红发散对（CVD 安全，经 validate_palette 校验，
+// 表面 #16213e）；2px 线、1px 实线细网格、端点 4.5px + 2px 表面环、仅端点直接标注、
+// 悬停用透明命中区 + 原生 <title>；颜色不单独承载信息（位置/符号/标题同时表达）。
+// ============================================================
+function chartEscape(s) {
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function fmtChartSigned(v) {
+  var n = Math.round(Number(v) || 0);
+  return (n > 0 ? '+' : (n < 0 ? '-' : '')) + Math.abs(n).toLocaleString();
+}
+
+// 全部实战（非铺牌）日志，按时间顺序：已完成会话 + 当前会话
+function collectAllLiveLogs() {
+  var logs = [];
+  var sessions = state.completedSessions || [];
+  for (var i = 0; i < sessions.length; i++) {
+    var sl = sessions[i].sessionLog || [];
+    for (var j = 0; j < sl.length; j++) {
+      if (sl[j] && !sl[j].isPreload) logs.push(sl[j]);
+    }
+  }
+  var cur = state.sessionLog || [];
+  for (var k = 0; k < cur.length; k++) {
+    if (cur[k] && !cur[k].isPreload) logs.push(cur[k]);
+  }
+  return logs;
+}
+
+// 1) 全历史累计盈亏曲线（单系列折线）
+function buildEquityCurveSVG() {
+  var logs = collectAllLiveLogs();
+  if (logs.length < 2) return '<div class="bpc-empty">数据不足：至少需要 2 手实战日志</div>';
+  var cum = [];
+  var acc = 0;
+  for (var i = 0; i < logs.length; i++) {
+    acc += (Number(logs[i].profitImpact) || 0);
+    cum.push(acc);
+  }
+  var W = 640, H = 180, padL = 52, padR = 16, padT = 14, padB = 24;
+  var minV = Math.min(0, Math.min.apply(null, cum));
+  var maxV = Math.max(0, Math.max.apply(null, cum));
+  if (maxV === minV) { maxV += 1; minV -= 1; }
+  var span = maxV - minV;
+  var pw = W - padL - padR, ph = H - padT - padB;
+  function xAt(idx) { return padL + (cum.length <= 1 ? 0 : (idx / (cum.length - 1)) * pw); }
+  function yAt(v) { return padT + (1 - (v - minV) / span) * ph; }
+  var pts = [];
+  for (var j = 0; j < cum.length; j++) pts.push(xAt(j).toFixed(1) + ',' + yAt(cum[j]).toFixed(1));
+  var zeroY = yAt(0);
+  var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="全历史累计盈亏资金曲线">';
+  var tickVals = [];
+  if (maxV !== 0) tickVals.push(maxV);
+  tickVals.push(0);
+  if (minV !== 0 && minV !== maxV) tickVals.push(minV);
+  for (var t = 0; t < tickVals.length; t++) {
+    var ty = yAt(tickVals[t]);
+    svg += '<line class="bpc-grid" x1="' + padL + '" y1="' + ty.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + ty.toFixed(1) + '"></line>';
+    svg += '<text class="bpc-tick" x="' + (padL - 6) + '" y="' + (ty + 3).toFixed(1) + '" text-anchor="end">' + fmtChartSigned(tickVals[t]) + '</text>';
+  }
+  svg += '<line class="bpc-zero" x1="' + padL + '" y1="' + zeroY.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + zeroY.toFixed(1) + '"></line>';
+  svg += '<path class="bpc-area" d="M' + xAt(0).toFixed(1) + ',' + zeroY.toFixed(1) + ' L' + pts.join(' L') + ' L' + xAt(cum.length - 1).toFixed(1) + ',' + zeroY.toFixed(1) + ' Z"></path>';
+  svg += '<path class="bpc-line" d="M' + pts.join(' L') + '"></path>';
+  var lastX = xAt(cum.length - 1), lastY = yAt(cum[cum.length - 1]);
+  svg += '<circle class="bpc-end" cx="' + lastX.toFixed(1) + '" cy="' + lastY.toFixed(1) + '" r="4.5"></circle>';
+  var anchor = lastX > W - 80 ? 'end' : 'start';
+  var lx = anchor === 'end' ? lastX - 6 : Math.min(lastX + 6, W - 4);
+  svg += '<text class="bpc-label" x="' + lx.toFixed(1) + '" y="' + Math.max(lastY - 6, padT + 8).toFixed(1) + '" text-anchor="' + anchor + '">' + fmtChartSigned(cum[cum.length - 1]) + '</text>';
+  // 悬停层：按手数分段（≤24 段），每段透明命中区 + 原生 <title>
+  var nSeg = Math.min(24, Math.max(4, Math.floor(pw / 28)));
+  for (var sg = 0; sg < nSeg; sg++) {
+    var i0 = Math.floor(sg * cum.length / nSeg);
+    var i1 = Math.max(i0 + 1, Math.floor((sg + 1) * cum.length / nSeg));
+    if (i1 > cum.length) i1 = cum.length;
+    if (i0 >= cum.length) break;
+    var sx = xAt(i0), ex = xAt(i1 - 1);
+    var sw = Math.max(3, ex - sx);
+    svg += '<rect class="bpc-hit" x="' + sx.toFixed(1) + '" y="' + padT + '" width="' + sw.toFixed(1) + '" height="' + ph + '"><title>第 ' + (i0 + 1) + '-' + i1 + ' 手 · 累计盈亏 ' + fmtChartSigned(cum[i1 - 1]) + '</title></rect>';
+  }
+  svg += '<text class="bpc-tick" x="' + padL + '" y="' + (H - 6) + '">第1手</text>';
+  svg += '<text class="bpc-tick" x="' + (padL + pw / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">第' + Math.ceil(cum.length / 2) + '手</text>';
+  svg += '<text class="bpc-tick" x="' + (W - padR) + '" y="' + (H - 6) + '" text-anchor="end">第' + cum.length + '手</text>';
+  svg += '</svg>';
+  return svg;
+}
+
+// 2) 历史会话盈亏柱状图（发散：零线上蓝=盈利 / 零线下红=亏损；显示最近 24 场）
+function buildSessionPLBarSVG() {
+  var sessions = state.completedSessions || [];
+  if (sessions.length === 0) return '<div class="bpc-empty">暂无已完成会话</div>';
+  var startIdx = Math.max(0, sessions.length - 24);
+  var shown = sessions.slice(startIdx);
+  var pls = [];
+  for (var i = 0; i < shown.length; i++) pls.push(Number(shown[i].profitLoss) || 0);
+  var W = 640, H = 160, padL = 52, padR = 14, padT = 12, padB = 22;
+  var pw = W - padL - padR, ph = H - padT - padB;
+  var posMax = Math.max(0, Math.max.apply(null, pls));
+  var negMax = Math.max(0, -Math.min.apply(null, pls));
+  var hasPos = posMax > 0, hasNeg = negMax > 0;
+  var upH = hasPos ? (hasNeg ? ph * 0.55 : ph) : 0;
+  var dnH = hasNeg ? (hasPos ? ph * 0.45 : ph) : 0;
+  if (!hasPos && !hasNeg) { upH = ph / 2; dnH = ph / 2; }
+  var zeroY = padT + upH;
+  var n = shown.length;
+  var band = pw / n;
+  var barW = Math.min(24, Math.max(4, band * 0.55));
+  var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="历史会话盈亏柱状图">';
+  svg += '<line class="bpc-axis" x1="' + padL + '" y1="' + zeroY.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + zeroY.toFixed(1) + '"></line>';
+  if (hasPos) {
+    svg += '<line class="bpc-grid" x1="' + padL + '" y1="' + padT + '" x2="' + (W - padR) + '" y2="' + padT + '"></line>';
+    svg += '<text class="bpc-tick" x="' + (padL - 6) + '" y="' + (padT + 3) + '" text-anchor="end">+' + Math.round(posMax).toLocaleString() + '</text>';
+  }
+  if (hasNeg) {
+    var bottomY = H - padB;
+    svg += '<line class="bpc-grid" x1="' + padL + '" y1="' + bottomY + '" x2="' + (W - padR) + '" y2="' + bottomY + '"></line>';
+    svg += '<text class="bpc-tick" x="' + (padL - 6) + '" y="' + (bottomY + 3) + '" text-anchor="end">-' + Math.round(negMax).toLocaleString() + '</text>';
+  }
+  for (var bi = 0; bi < n; bi++) {
+    var v = pls[bi];
+    if (v === 0) continue;
+    var cx = padL + band * (bi + 0.5);
+    var x0 = cx - barW / 2;
+    var x1 = x0 + barW;
+    var r = 4;
+    if (v > 0) {
+      var h = Math.max(1.5, upH * (v / (posMax || 1)));
+      var topY = zeroY - h;
+      r = Math.min(r, h, barW / 2);
+      var d = 'M' + x0.toFixed(1) + ',' + zeroY.toFixed(1) + ' L' + x0.toFixed(1) + ',' + (topY + r).toFixed(1) +
+        ' Q' + x0.toFixed(1) + ',' + topY.toFixed(1) + ' ' + (x0 + r).toFixed(1) + ',' + topY.toFixed(1) +
+        ' L' + (x1 - r).toFixed(1) + ',' + topY.toFixed(1) +
+        ' Q' + x1.toFixed(1) + ',' + topY.toFixed(1) + ' ' + x1.toFixed(1) + ',' + (topY + r).toFixed(1) +
+        ' L' + x1.toFixed(1) + ',' + zeroY.toFixed(1) + ' Z';
+      svg += '<path class="bpc-bar-pos" d="' + d + '"><title>会话 #' + (startIdx + bi + 1) + ' · 盈亏 +' + Math.round(v).toLocaleString() + '</title></path>';
+    } else {
+      var h2 = Math.max(1.5, dnH * (-v / (negMax || 1)));
+      var botY = zeroY + h2;
+      r = Math.min(r, h2, barW / 2);
+      var d2 = 'M' + x0.toFixed(1) + ',' + zeroY.toFixed(1) + ' L' + x0.toFixed(1) + ',' + (botY - r).toFixed(1) +
+        ' Q' + x0.toFixed(1) + ',' + botY.toFixed(1) + ' ' + (x0 + r).toFixed(1) + ',' + botY.toFixed(1) +
+        ' L' + (x1 - r).toFixed(1) + ',' + botY.toFixed(1) +
+        ' Q' + x1.toFixed(1) + ',' + botY.toFixed(1) + ' ' + x1.toFixed(1) + ',' + (botY - r).toFixed(1) +
+        ' L' + x1.toFixed(1) + ',' + zeroY.toFixed(1) + ' Z';
+      svg += '<path class="bpc-bar-neg" d="' + d2 + '"><title>会话 #' + (startIdx + bi + 1) + ' · 盈亏 ' + fmtChartSigned(v) + '</title></path>';
+    }
+  }
+  svg += '<text class="bpc-tick" x="' + padL + '" y="' + (H - 6) + '">第' + (startIdx + 1) + '场</text>';
+  svg += '<text class="bpc-tick" x="' + (W - padR) + '" y="' + (H - 6) + '" text-anchor="end">第' + sessions.length + '场</text>';
+  if (sessions.length > 24) {
+    svg += '<text class="bpc-tick" x="' + (padL + pw / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">仅显示最近 24 场（共 ' + sessions.length + ' 场）</text>';
+  }
+  svg += '</svg>';
+  return svg;
+}
+
+// 3) 策略近 30 手滚动命中率（样本量前 6 的小型多重图）
+function buildStrategySparklineCardsHTML() {
+  var logs = collectAllLiveLogs();
+  if (logs.length === 0) return '';
+  var seq = {};
+  for (var i = 0; i < logs.length; i++) {
+    var log = logs[i];
+    if (log.actualResult === 'T') continue;
+    if (log.isObservation && Array.isArray(log.recommendations)) {
+      for (var k = 0; k < log.recommendations.length; k++) {
+        var rr = log.recommendations[k];
+        if (!rr || !rr.strategy) continue;
+        if (rr.action !== 'B' && rr.action !== 'P') continue;
+        if (!seq[rr.strategy]) seq[rr.strategy] = [];
+        seq[rr.strategy].push(rr.action === log.actualResult ? 1 : 0);
+      }
+      continue;
+    }
+    var rec = log.recommendation;
+    if (!rec || !rec.strategy) continue;
+    if (rec.action !== 'B' && rec.action !== 'P') continue;
+    if (!seq[rec.strategy]) seq[rec.strategy] = [];
+    seq[rec.strategy].push(rec.action === log.actualResult ? 1 : 0);
+  }
+  var names = Object.keys(seq).sort(function(a, b) { return seq[b].length - seq[a].length; }).slice(0, 6);
+  if (names.length === 0) return '';
+  var WIN = 30;
+  var html = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;">';
+  for (var ni = 0; ni < names.length; ni++) {
+    var name = names[ni];
+    var arr = seq[name];
+    var roll = [];
+    var sum = 0;
+    for (var t = 0; t < arr.length; t++) {
+      sum += arr[t];
+      if (t >= WIN) sum -= arr[t - WIN];
+      if (t >= WIN - 1) roll.push(sum / WIN);
+    }
+    var last = roll.length > 0 ? roll[roll.length - 1] : (arr.length ? sum / arr.length : 0);
+    var W = 140, H = 38, px = 4, py = 5;
+    var pw = W - px * 2, ph = H - py * 2;
+    function yOf(v) { return py + (1 - Math.max(0, Math.min(1, v))) * ph; }
+    var midY = yOf(0.5);
+    var spark = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + chartEscape(name) + ' 近30手滚动命中率">';
+    spark += '<line class="bpc-grid" x1="' + px + '" y1="' + midY.toFixed(1) + '" x2="' + (W - px) + '" y2="' + midY.toFixed(1) + '"></line>';
+    if (roll.length >= 2) {
+      var pts = [];
+      for (var ri = 0; ri < roll.length; ri++) {
+        var rx = px + (ri / (roll.length - 1)) * pw;
+        pts.push(rx.toFixed(1) + ',' + yOf(roll[ri]).toFixed(1));
+      }
+      spark += '<path class="bpc-spark" d="M' + pts.join(' L') + '"></path>';
+      spark += '<circle class="bpc-dot" cx="' + (px + pw).toFixed(1) + '" cy="' + yOf(roll[roll.length - 1]).toFixed(1) + '" r="3.5"></circle>';
+    } else {
+      spark += '<circle class="bpc-dot" cx="' + (px + pw).toFixed(1) + '" cy="' + yOf(last).toFixed(1) + '" r="3.5"></circle>';
+    }
+    spark += '<rect class="bpc-hit" x="0" y="0" width="' + W + '" height="' + H + '"><title>' + chartEscape(name) + ' · 近' + Math.min(WIN, arr.length) + '手滚动命中率 ' + (last * 100).toFixed(1) + '%（样本 N=' + arr.length + '）</title></rect>';
+    spark += '</svg>';
+    html += '<div style="padding:6px 8px;background:rgba(255,255,255,0.03);border-radius:6px;">';
+    html += '<div style="font-size:11px;color:var(--chart-ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + chartEscape(name) + '">' + chartEscape(name) + '</div>';
+    html += '<div style="display:flex;align-items:baseline;gap:6px;margin:1px 0 2px 0;"><span style="font-size:15px;font-weight:bold;color:var(--chart-ink);">' + (last * 100).toFixed(1) + '%</span><span style="font-size:9px;color:var(--chart-muted);">近' + Math.min(WIN, arr.length) + '手 · N=' + arr.length + '</span></div>';
+    html += spark + '</div>';
+  }
+  html += '</div>';
+  return html;
 }
 
 function openReview() {
@@ -10748,6 +11144,19 @@ function openReview() {
   html += '</div>';
   if (totalNoBetAll > 0) {
     html += '<div style="font-size:10px;color:#888;margin-top:2px;">观望(无推荐): ' + totalNoBetAll + ' 局（不计入命中率）</div>';
+  }
+  html += '</div>';
+
+  // ---------- 可视化图表（内联 SVG；配色经 dataviz validate_palette 校验） ----------
+  html += '<div class="bps-chart" style="background:var(--chart-surface);border-radius:8px;padding:8px 10px;margin-bottom:8px;">';
+  html += '<div class="bpc-card-title">📈 全历史资金曲线 <span style="font-weight:normal;color:var(--chart-muted);">（按实战手顺序累计 profitImpact · 悬停分段查看）</span></div>';
+  html += buildEquityCurveSVG();
+  html += '<div class="bpc-card-title" style="margin-top:10px;">📊 历史会话盈亏 <span style="font-weight:normal;color:var(--chart-muted);">（上蓝=盈利 / 下红=亏损 · 悬停单柱查看）</span></div>';
+  html += buildSessionPLBarSVG();
+  var sparkHtml = buildStrategySparklineCardsHTML();
+  if (sparkHtml) {
+    html += '<div class="bpc-card-title" style="margin-top:10px;">📉 策略近 30 手滚动命中率 <span style="font-weight:normal;color:var(--chart-muted);">（样本量前 6 策略 · 横线=50%）</span></div>';
+    html += sparkHtml;
   }
   html += '</div>';
 
