@@ -1647,6 +1647,132 @@ test('25.4 DEFAULT_SETTINGS包含所有新配置', function() {
 });
 
 // ============================================================
+// Suite 26: 边注自动判定（Dragon7 / Panda8）
+// ============================================================
+console.log('--- Suite 26: 边注自动判定 Dragon7/Panda8 ---');
+
+test('26.1 detectSideBets 未录点数返回 null', function() {
+  resetAll();
+  assertEquals(detectSideBets('B', null, null, false, false), null);
+  assertEquals(detectSideBets('B', 7, null, true, false), null);
+  assertEquals(detectSideBets('P', null, 8, false, true), null);
+});
+
+test('26.2 detectSideBets Dragon7 命中', function() {
+  var r = detectSideBets('B', 7, 5, true, false);
+  assertEquals(r.dragon7, true);
+  assertEquals(r.panda8, false);
+  assertEquals(r.banker3card7, true);
+});
+
+test('26.3 detectSideBets 非补牌/庄点非7 不命中', function() {
+  assertEquals(detectSideBets('B', 7, 5, false, false).dragon7, false, '2-card 7 is not Dragon7');
+  assertEquals(detectSideBets('B', 6, 5, true, false).dragon7, false, '3-card 6 is not Dragon7');
+  assertEquals(detectSideBets('P', 7, 5, true, false).dragon7, false, 'banker lost → no Dragon7');
+});
+
+test('26.4 detectSideBets Panda8 命中', function() {
+  var r = detectSideBets('P', 3, 8, false, true);
+  assertEquals(r.panda8, true);
+  assertEquals(r.dragon7, false);
+  assertEquals(detectSideBets('P', 3, 8, false, false).panda8, false, '2-card 8 is not Panda8');
+  assertEquals(detectSideBets('B', 6, 8, false, true).panda8, false, 'player lost → no Panda8');
+});
+
+test('26.5 detectSideBets 和局已录点数 → 两项未中', function() {
+  var r = detectSideBets('T', 6, 6, false, false);
+  assert(r !== null, 'tie with points is determinable');
+  assertEquals(r.dragon7, false);
+  assertEquals(r.panda8, false);
+});
+
+test('26.6 getLogSideBets 优先 sideBets 字段，旧日志用点数重算', function() {
+  resetAll();
+  var stored = { dragon7: true, panda8: false, banker3card7: true, bankerPoint: 7, playerPoint: 2, bankerDrew: true, playerDrew: false };
+  var r1 = getLogSideBets({ isPreload: false, actualResult: 'B', sideBets: stored });
+  assertEquals(r1, stored);
+  // 旧日志（无 sideBets 字段）
+  var r2 = getLogSideBets({ isPreload: false, actualResult: 'P', bankerPoint: 4, playerPoint: 8, bankerDrew: false, playerDrew: true });
+  assertEquals(r2.panda8, true);
+  assertEquals(getLogSideBets({ isPreload: true, actualResult: 'B', bankerPoint: 7, playerPoint: 2, bankerDrew: true }), null);
+});
+
+test('26.7 sideBetDetectionStats 跨会话汇总', function() {
+  resetAll();
+  state.sessionLog = [
+    { isPreload: true, actualResult: 'B', bankerPoint: 7, playerPoint: 2, bankerDrew: true, playerDrew: false },
+    { isPreload: false, actualResult: 'B', bankerPoint: 7, playerPoint: 2, bankerDrew: true, playerDrew: false },
+    { isPreload: false, actualResult: 'P', bankerPoint: 4, playerPoint: 8, bankerDrew: false, playerDrew: true },
+    { isPreload: false, actualResult: 'B', bankerPoint: null, playerPoint: null, bankerDrew: false, playerDrew: false }
+  ];
+  state.completedSessions = [{
+    sessionLog: [
+      { isPreload: false, actualResult: 'P', bankerPoint: 4, playerPoint: 8, bankerDrew: false, playerDrew: true },
+      { isPreload: false, actualResult: 'T', bankerPoint: 6, playerPoint: 6, bankerDrew: false, playerDrew: false }
+    ]
+  }];
+  var s = sideBetDetectionStats();
+  assertEquals(s.total, 5, 'total live hands (preload excluded)');
+  assertEquals(s.determinable, 4, 'determinable hands (incl. tie with points)');
+  assertEquals(s.dragon7, 1);
+  assertEquals(s.panda8, 2);
+  assertEquals(s.banker3card7, 1);
+  state.completedSessions = [];
+});
+
+test('26.8 walletSyncOutcomeOptions 按上一手自动选中 Dragon7/Panda8', function() {
+  resetAll();
+  state.sessionLog = [{ isPreload: false, actualResult: 'B', bankerPoint: 7, playerPoint: 3, bankerDrew: true, playerDrew: false }];
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) {
+    if (!cache[id]) cache[id] = mkEl();
+    if (id === 'wSide' && !cache[id].value) cache[id].value = 'Dragon7';
+    return cache[id];
+  };
+  try {
+    walletSyncOutcomeOptions();
+    assertEquals(cache['wOutcome'].value, 'HIT', 'dragon7 hit auto-selected');
+    assert(cache['wSideBetHint'].textContent.indexOf('命中') >= 0, 'hint shows 命中');
+    cache['wSide'].value = 'Panda8';
+    walletSyncOutcomeOptions();
+    assertEquals(cache['wOutcome'].value, 'MISS', 'panda8 miss auto-selected');
+    assert(cache['wSideBetHint'].textContent.indexOf('未中') >= 0, 'hint shows 未中');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+});
+
+test('26.9 addResult 写入 sideBets 并可在状态栏/统计中使用', function() {
+  resetAll();
+  state.road = ['B', 'P', 'B'];
+  state.isLiveMode = true;
+  renderAll();
+  var origGet = global.document.getElementById;
+  global.document.getElementById = function(id) {
+    if (id === 'inputBankerPoint') return { value: '7' };
+    if (id === 'inputPlayerPoint') return { value: '5' };
+    if (id === 'chkBankerDrew') return { checked: true };
+    if (id === 'chkPlayerDrew') return { checked: false };
+    return origGet(id);
+  };
+  try {
+    addResult('B');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+  var ll = getLastLiveLog();
+  assert(ll && ll.sideBets && ll.sideBets.dragon7 === true, 'dragon7 detected in logEntry: ' + JSON.stringify(ll && ll.sideBets));
+  assertEquals(ll.sideBets.panda8, false);
+  assertEquals(ll.bankerPoint, 7);
+  assertEquals(ll.playerPoint, 5);
+  assertEquals(sideBetDetectionStats().dragon7, 1);
+  // 撤销后自动判定数据随之回滚
+  undoResult();
+  assertEquals(sideBetDetectionStats().determinable, 0);
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

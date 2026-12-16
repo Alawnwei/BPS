@@ -6665,6 +6665,16 @@ function renderStatusBar() {
     items.push(progHtml);
   }
 
+  // ③ 边注自动判定（最后一手录入了点数时显示：龙7 / 熊8 命中高亮）
+  var lastLiveLog = getLastLiveLog();
+  if (lastLiveLog) {
+    var lsb = getLogSideBets(lastLiveLog);
+    if (lsb) {
+      if (lsb.dragon7) items.push('<span class="status-item" style="color:#ffd93d;" title="上一手庄以 3 张牌组成 7 点获胜 → Dragon7 边注命中">🎲 龙7命中</span>');
+      if (lsb.panda8) items.push('<span class="status-item" style="color:#ffd93d;" title="上一手闲以 3 张牌组成 8 点获胜 → Panda8 边注命中">🎲 熊8命中</span>');
+    }
+  }
+
   bar.innerHTML = items.join(sep);
 }
 
@@ -7682,6 +7692,76 @@ function clearPointInputs() {
     var pl = plDots.children;
     for (var i = 0; i < pl.length; i++) { pl[i].style.background = '#111'; pl[i].style.color = '#888'; pl[i].style.borderColor = '#333'; }
   }
+}
+
+// ============================================================
+// 边注自动判定（Dragon7 / Panda8 / 免佣三张7）
+// 用已录入的点数与补牌标记判定边注结果（仅当庄、闲点数都已录入时可判定；否则返回 null）
+//   Dragon7（龙7）：庄以 3 张牌组成 7 点获胜 → type==='B' && bankerDrew && bankerPoint===7
+//   Panda8（熊8）：闲以 3 张牌组成 8 点获胜  → type==='P' && playerDrew && playerPoint===8
+//   banker3card7：庄三张牌 7 点获胜（免佣 EZ 台判和/返本，与 Dragon7 同一条件）
+// ============================================================
+function detectSideBets(type, bankerPoint, playerPoint, bankerDrew, playerDrew) {
+  if (type !== 'B' && type !== 'P' && type !== 'T') return null;
+  var hasBk = (bankerPoint !== null && bankerPoint !== undefined && bankerPoint !== '' && !isNaN(Number(bankerPoint)));
+  var hasPl = (playerPoint !== null && playerPoint !== undefined && playerPoint !== '' && !isNaN(Number(playerPoint)));
+  if (!hasBk || !hasPl) return null; // 未录入点数 → 不可判定
+  var bk = Number(bankerPoint);
+  var pl = Number(playerPoint);
+  var bd = !!bankerDrew;
+  var pd = !!playerDrew;
+  var banker3card7 = (type === 'B' && bd && bk === 7);
+  var player3card8 = (type === 'P' && pd && pl === 8);
+  return {
+    dragon7: banker3card7,
+    panda8: player3card8,
+    banker3card7: banker3card7,
+    bankerPoint: bk,
+    playerPoint: pl,
+    bankerDrew: bd,
+    playerDrew: pd
+  };
+}
+
+// 读取某条日志的边注判定结果（新日志直接存 sideBets；旧日志用点数字段重算，兼容历史数据）
+function getLogSideBets(log) {
+  if (!log) return null;
+  if (log.isPreload) return null;
+  if (log.sideBets && typeof log.sideBets === 'object') return log.sideBets;
+  return detectSideBets(log.actualResult, log.bankerPoint, log.playerPoint, log.bankerDrew, log.playerDrew);
+}
+
+// 最近一条实战（非铺牌）日志
+function getLastLiveLog() {
+  if (!state.sessionLog || state.sessionLog.length === 0) return null;
+  for (var i = state.sessionLog.length - 1; i >= 0; i--) {
+    if (!state.sessionLog[i].isPreload) return state.sessionLog[i];
+  }
+  return null;
+}
+
+// 全部历史的边注自动判定统计（当前会话 + 已完成会话）
+// total = 实战手数；determinable = 录入了点数可判定的手数（含和局）
+function sideBetDetectionStats() {
+  var logs = [];
+  for (var i = 0; i < (state.completedSessions || []).length; i++) {
+    var s = state.completedSessions[i];
+    if (s.sessionLog && s.sessionLog.length) logs = logs.concat(s.sessionLog);
+  }
+  if (state.sessionLog && state.sessionLog.length) logs = logs.concat(state.sessionLog);
+  var out = { total: 0, determinable: 0, dragon7: 0, panda8: 0, banker3card7: 0 };
+  for (var j = 0; j < logs.length; j++) {
+    var l = logs[j];
+    if (!l || l.isPreload) continue;
+    out.total++;
+    var sb = getLogSideBets(l);
+    if (!sb) continue;
+    out.determinable++;
+    if (sb.dragon7) out.dragon7++;
+    if (sb.panda8) out.panda8++;
+    if (sb.banker3card7) out.banker3card7++;
+  }
+  return out;
 }
 
 // ============================================================
@@ -9701,6 +9781,9 @@ function addResult(type, _prevAnalysis) {
   // 清除点数输入（每手重置）
   clearPointInputs();
 
+  // 边注自动判定：仅在录入点数时可判定（含和局未中）；未录点数为 null
+  var sideBetsDetect = detectSideBets(type, bankerPoint, playerPoint, bankerDrew, playerDrew);
+
   // 记录日志：下注前的快照
   const logEntry = {
     timestamp: Date.now(),
@@ -9714,6 +9797,7 @@ function addResult(type, _prevAnalysis) {
     playerPoint: playerPoint,   // 闲点数（可选）
     bankerDrew: bankerDrew,     // 庄是否补牌
     playerDrew: playerDrew,     // 闲是否补牌
+    sideBets: sideBetsDetect,   // 边注自动判定（Dragon7/Panda8），未录点数时为 null
     isOvertime: isOvertimeBet,  // 超时标签：是否为超时后继续的下注
     conditions: {
       hasDoubleDragon: hasDD,
@@ -10288,6 +10372,25 @@ function walletSyncOutcomeOptions() {
     o.value = opts[i][0]; o.textContent = opts[i][1];
     outSel.appendChild(o);
   }
+  // 边注自动判定：按上一手实战日志的点数/补牌自动选中 Dragon7 / Panda8 结果（可手动改）
+  var hintEl = document.getElementById('wSideBetHint');
+  var autoNote = '';
+  if (side === 'Dragon7' || side === 'Panda8') {
+    var lastLogW = getLastLiveLog();
+    var lsbW = lastLogW ? getLogSideBets(lastLogW) : null;
+    if (lsbW) {
+      var hitW = (side === 'Dragon7') ? lsbW.dragon7 : lsbW.panda8;
+      outSel.value = hitW ? 'HIT' : 'MISS';
+      autoNote = '🎲 已按本手录入点数自动判定：' + (side === 'Dragon7' ? '龙7（庄三张7）' : '熊8（闲三张8）') + (hitW ? ' 命中 ✅' : ' 未中') + ' — 可手动修改';
+    } else {
+      autoNote = 'ℹ️ 本手未录入点数，无法自动判定 Dragon7/Panda8，请手动选择命中/未中';
+    }
+  }
+  if (hintEl) {
+    hintEl.textContent = autoNote;
+    hintEl.style.display = autoNote ? '' : 'none';
+    hintEl.style.color = (autoNote.indexOf('命中 ✅') >= 0) ? '#ffd93d' : '#888';
+  }
 }
 function walletRecord() {
   var g = function(id) { var el = document.getElementById(id); return el ? el.value : ''; };
@@ -10357,6 +10460,20 @@ function renderWalletZones() {
       html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 4px;border-bottom:1px solid rgba(255,255,255,0.04);"><span style="color:#aaa;">' + bkNames[b] + ' · ' + bb.count + '手 · 流水 ' + bb.turnover.toLocaleString() + '</span><span style="color:' + (bb.net >= 0 ? '#4ecca3' : '#e94560') + ';">' + walletFmt(bb.net) + (r2 > 0.0005 ? ' <span style="color:#e94560;font-size:10px;">(损耗' + (r2 * 100).toFixed(1) + '%)</span>' : '') + '</span></div>';
     }
     if (!anyBk) html += '<div style="font-size:11px;color:#555;padding:4px 0;">暂无记录</div>';
+    // 边注自动判定累计（Dragon7 / Panda8 命中率 vs 理论值）
+    var sbs = sideBetDetectionStats();
+    if (sbs.determinable > 0) {
+      var d7Rate = sbs.dragon7 / sbs.determinable * 100;
+      var p8Rate = sbs.panda8 / sbs.determinable * 100;
+      html += '<div style="margin-top:8px;padding:6px 8px;background:rgba(255,217,61,0.05);border-radius:6px;font-size:10px;color:#aaa;line-height:1.6;">' +
+        '🎲 <b>边注自动判定</b>（已录点数 ' + sbs.determinable + '/' + sbs.total + ' 手）：' +
+        '龙7 命中 <b style="color:#ffd93d;">' + sbs.dragon7 + '</b> 手（' + d7Rate.toFixed(2) + '%，理论 2.25%，期望 ' + (sbs.determinable * 0.0225).toFixed(1) + ' 手） · ' +
+        '熊8 命中 <b style="color:#ffd93d;">' + sbs.panda8 + '</b> 手（' + p8Rate.toFixed(2) + '%，理论 3.45%，期望 ' + (sbs.determinable * 0.0345).toFixed(1) + ' 手）' +
+        (sbs.determinable < 100 ? '<br><span style="color:#666;">样本 &lt;100 手，命中率波动大，仅作核对参考</span>' : '') +
+        '</div>';
+    } else {
+      html += '<div style="margin-top:8px;font-size:10px;color:#666;">🎲 边注自动判定：暂无录入点数的样本（点选庄/闲点数后自动统计龙7/熊8）</div>';
+    }
     z.innerHTML = html;
   }
   // 建议
@@ -10391,6 +10508,22 @@ function renderWalletZones() {
     if (log.length > 20) hh += '<div style="font-size:10px;color:#555;text-align:center;padding:3px;">仅显示最近 20 条（共 ' + log.length + ' 条，统计含全部）</div>';
     hz.innerHTML = hh;
   }
+  // 边注自动判定：上一手信息行
+  var sbi = document.getElementById('wSideBetInfo');
+  if (sbi) {
+    var lastLog2 = getLastLiveLog();
+    var lsb2 = lastLog2 ? getLogSideBets(lastLog2) : null;
+    if (!lastLog2) {
+      sbi.innerHTML = '🎲 边注自动判定：还没有实战日志';
+    } else if (!lsb2) {
+      sbi.innerHTML = '🎲 边注自动判定：上一手未录入点数 → 无法判定 Dragon7/Panda8（录入庄/闲点数后自动判定）';
+    } else {
+      sbi.innerHTML = '🎲 上一手自动判定（' + (lastLog2.actualResult === 'B' ? '庄赢' : (lastLog2.actualResult === 'P' ? '闲赢' : '和局')) +
+        ' · 庄 ' + lsb2.bankerPoint + '点' + (lsb2.bankerDrew ? '补牌' : '') + ' / 闲 ' + lsb2.playerPoint + '点' + (lsb2.playerDrew ? '补牌' : '') + '）：' +
+        '<b style="color:' + (lsb2.dragon7 ? '#ffd93d' : '#888') + ';">龙7 ' + (lsb2.dragon7 ? '命中 ✅' : '未中') + '</b> · ' +
+        '<b style="color:' + (lsb2.panda8 ? '#ffd93d' : '#888') + ';">熊8 ' + (lsb2.panda8 ? '命中 ✅' : '未中') + '</b>';
+    }
+  }
 }
 function openWallet() {
   const modal = document.getElementById('modalOverlay');
@@ -10409,6 +10542,8 @@ function openWallet() {
   html += '<button class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="walletUndoLast()" title="撤销最后一笔">↩ 撤销</button>';
   html += '<button class="btn btn-sm" style="background:rgba(233,69,96,0.15);color:#e94560;" onclick="walletClearAll()">🗑 清空</button>';
   html += '</div>';
+  html += '<div id="wSideBetHint" style="display:none;font-size:11px;margin:-4px 0 6px 2px;"></div>';
+  html += '<div id="wSideBetInfo" style="font-size:11px;color:#aaa;margin:-2px 0 8px 2px;line-height:1.5;"></div>';
   // 设置行
   html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px;color:#888;padding:2px 2px 8px;">返水: ';
   html += '<label style="cursor:pointer;"><input type="radio" name="wRebateMode" value="flow"' + (state.walletSettings.rebateMode !== 'loss' ? ' checked' : '') + '> 按流水</label>';
@@ -11242,6 +11377,18 @@ function showSessionDetail(index) {
       plPts += ptEntries[pti].playerPoint;
     }
     html += '<div>点数: 庄均' + (bkPts/ptTotal).toFixed(1) + ' 闲均' + (plPts/ptTotal).toFixed(1) + ' (' + ptTotal + '手)</div>';
+    // 边注自动判定（基于本会话录入点数的手，含和局）
+    var sbD7 = 0, sbP8 = 0, sbDet = 0;
+    for (var sbi2 = 0; sbi2 < (s.sessionLog || []).length; sbi2++) {
+      var sbLog = s.sessionLog[sbi2];
+      if (!sbLog || sbLog.isPreload) continue;
+      var sb2 = getLogSideBets(sbLog);
+      if (!sb2) continue;
+      sbDet++;
+      if (sb2.dragon7) sbD7++;
+      if (sb2.panda8) sbP8++;
+    }
+    if (sbDet > 0) html += '<div>边注判定: 龙7 ' + sbD7 + '中 / 熊8 ' + sbP8 + '中（已录点数 ' + sbDet + ' 手）</div>';
   }
 
   html += '</div>';
