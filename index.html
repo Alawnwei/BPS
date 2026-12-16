@@ -620,6 +620,7 @@ body {
     <span id="modeLabel" style="font-size:11px;align-self:center;padding:2px 8px;border-radius:4px;background:#2d2d44;color:#aaa;">📋 铺牌模式</span>
     <button class="btn btn-sm" style="background:#533483;color:#fff;" onclick="openSettings()">⚙️ 设置</button>
     <button class="btn btn-sm" style="background:#0f3a1e;color:#4ecca3;border:1px solid rgba(78,204,163,0.4);" onclick="openWallet()" title="真实钱包 EV 审计：记录你真实下注的金额/桌型/抽水与返水，算每手真实损耗与返水抵扣后 EV">💼 钱包EV</button>
+    <button class="btn btn-sm" style="background:#2b1a4a;color:#b48cff;border:1px solid rgba(155,89,182,0.5);" onclick="openPracticeMode()" title="随机靴练习：8 副牌真实发牌规则逐手揭示，练看路/执行；不计入任何统计、不保存">🎲 随机靴练习</button>
     <button class="btn btn-sm" style="background:#533483;color:#fff;" onclick="openReview()">📊 复盘</button>
     <span style="flex:1;"></span>
     <span id="headerTimer" style="font-size:11px;color:#888;align-self:center;"></span>
@@ -10826,6 +10827,255 @@ function openWallet() {
   walletSyncOutcomeOptions();
   renderWalletZones();
   promoEvChange(false);
+}
+
+// ============================================================
+// 随机牌靴「练习模式」（8 副牌真实发牌规则 · 逐手揭示）
+// 仅用于练看路/执行：不写入路单、会话日志、统计、钱包，不持久化；
+// 引擎建议沿用当前策略启停设置；和局不计入命中统计。
+// ============================================================
+var _practice = null;
+
+function practiceMakeRng(seed) {
+  var a = seed >>> 0;
+  return function() {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    var t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// 8 副牌（416 张）标准补牌规则发牌，剩余 ≤16 张切靴；返回 { seed, road:[], counts:{B,P,T} }
+function dealPracticeShoe(seed) {
+  seed = (seed === undefined || seed === null)
+    ? ((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0)
+    : (seed >>> 0);
+  var rng = practiceMakeRng(seed);
+  var CARD_VALUE = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 0]; // 13 种牌面：A..9, 10/J/Q/K
+  var shoe = [];
+  for (var r = 0; r < 13; r++) {
+    for (var i = 0; i < 32; i++) shoe.push(r); // 8 副 × 4 张 = 32 张/牌面
+  }
+  for (var si = shoe.length - 1; si > 0; si--) {
+    var j = Math.floor(rng() * (si + 1));
+    var tmp = shoe[si]; shoe[si] = shoe[j]; shoe[j] = tmp;
+  }
+  var pos = 0;
+  var road = [];
+  var counts = { B: 0, P: 0, T: 0 };
+  var CUT = 16;
+  while (shoe.length - pos > CUT && shoe.length - pos >= 6) {
+    var p1 = shoe[pos], p2 = shoe[pos + 1], b1 = shoe[pos + 2], b2 = shoe[pos + 3];
+    pos += 4;
+    var pv = (CARD_VALUE[p1] + CARD_VALUE[p2]) % 10;
+    var bv = (CARD_VALUE[b1] + CARD_VALUE[b2]) % 10;
+    var pt = pv, bt = bv, p3v = null;
+    if (pv < 8 && bv < 8) { // 双方均非例牌
+      if (pv <= 5) {
+        p3v = CARD_VALUE[shoe[pos]];
+        pos++;
+        pt = (pv + p3v) % 10;
+      }
+      var drawB = false;
+      if (p3v === null) drawB = (bv <= 5);
+      else if (bv <= 2) drawB = true;
+      else if (bv === 3) drawB = (p3v !== 8);
+      else if (bv === 4) drawB = (p3v >= 2 && p3v <= 7);
+      else if (bv === 5) drawB = (p3v >= 4 && p3v <= 7);
+      else if (bv === 6) drawB = (p3v === 6 || p3v === 7);
+      if (drawB) {
+        bt = (bv + CARD_VALUE[shoe[pos]]) % 10;
+        pos++;
+      }
+    }
+    var out = (pt === bt) ? 'T' : (bt > pt ? 'B' : 'P');
+    road.push(out);
+    counts[out]++;
+  }
+  return { seed: seed, road: road, counts: counts };
+}
+
+function practiceNewShoe(seed) {
+  var sh = dealPracticeShoe(seed);
+  _practice = {
+    seed: sh.seed,
+    road: sh.road,
+    counts: sh.counts,
+    index: 0,
+    userPick: null,
+    adviceTotal: 0,
+    adviceWins: 0,
+    userTotal: 0,
+    userWins: 0,
+    lastResult: null
+  };
+  return _practice;
+}
+
+// 用临时隔离副本调用 analyze()，避免练习污染真实 state（路单/日志/三路状态）
+function practiceAnalyze(road) {
+  var savedRoad = state.road;
+  var savedLog = state.sessionLog;
+  var savedTRS = state.threeRoadState;
+  var savedTie = state.tieStats;
+  try {
+    state.road = (road || []).slice();
+    state.sessionLog = [];
+    state.threeRoadState = { verdictHistory: [], lastVerdictLevel: null, riskLevel: 'normal', warningTypes: [], lastBigEyeDot: null };
+    return analyze();
+  } finally {
+    state.road = savedRoad;
+    state.sessionLog = savedLog;
+    state.threeRoadState = savedTRS;
+    state.tieStats = savedTie;
+  }
+}
+
+// 推进 count 手：先取引擎对整个已揭示路单的建议，再揭示下一手真实结果并计分
+function practiceStep(count) {
+  if (!_practice) return null;
+  count = count || 1;
+  for (var c = 0; c < count; c++) {
+    if (_practice.index >= _practice.road.length) break;
+    var analysis = practiceAnalyze(_practice.road.slice(0, _practice.index));
+    var advice = analysis && analysis.betAdvice ? analysis.betAdvice : null;
+    var act = (advice && (advice.action === 'B' || advice.action === 'P')) ? advice.action : null;
+    var outcome = _practice.road[_practice.index];
+    _practice.index++;
+    var adviceWin = null;
+    if (outcome !== 'T' && act) {
+      adviceWin = (act === outcome);
+      _practice.adviceTotal++;
+      if (adviceWin) _practice.adviceWins++;
+    }
+    var userWin = null;
+    if (outcome !== 'T' && _practice.userPick) {
+      userWin = (_practice.userPick === outcome);
+      _practice.userTotal++;
+      if (userWin) _practice.userWins++;
+    }
+    _practice.lastResult = {
+      hand: _practice.index,
+      outcome: outcome,
+      adviceStrategy: advice ? advice.strategy : null,
+      adviceAction: act,
+      adviceWin: adviceWin,
+      userPick: _practice.userPick,
+      userWin: userWin
+    };
+    _practice.userPick = null; // 每次揭示后清除猜测
+  }
+  return _practice.lastResult;
+}
+
+function practicePick(side) {
+  if (!_practice) return;
+  _practice.userPick = (_practice.userPick === side) ? null : side;
+  renderPracticeModal();
+}
+
+function practiceNext(count) {
+  if (!_practice) return;
+  practiceStep(count || 1);
+  renderPracticeModal();
+}
+
+function practiceResetCurrent() {
+  if (!_practice) return;
+  _practice.index = 0;
+  _practice.userPick = null;
+  _practice.adviceTotal = 0;
+  _practice.adviceWins = 0;
+  _practice.userTotal = 0;
+  _practice.userWins = 0;
+  _practice.lastResult = null;
+  renderPracticeModal();
+}
+
+function practiceNewShoeAndRender(seed) {
+  practiceNewShoe(seed);
+  renderPracticeModal();
+}
+
+function openPracticeMode() {
+  practiceNewShoe();
+  renderPracticeModal();
+}
+
+function renderPracticeModal() {
+  var p = _practice;
+  if (!p) { openPracticeMode(); return; }
+  var modal = document.getElementById('modalOverlay');
+  document.getElementById('modalTitle').textContent = '🎲 随机靴练习（不计入统计 · 不保存）';
+  var html = '';
+  html += '<div style="margin-bottom:8px;padding:6px 8px;background:rgba(57,135,229,0.08);border:1px solid rgba(57,135,229,0.28);border-radius:8px;font-size:11px;color:#9fb4d0;line-height:1.6;">'
+    + '🃏 8 副牌真实发牌规则随机靴 · 逐手揭示 · 引擎建议沿用当前策略启停设置 · <b style="color:#7fb2f0;">练习模式：不写入路单/会话/统计/钱包，不保存</b>'
+    + '<br>seed: <span style="color:#ffd93d;">' + p.seed + '</span>（同一 seed 牌靴可复现）</div>';
+  var total = p.road.length;
+  var done = p.index >= total;
+  var advPct = p.adviceTotal ? (p.adviceWins / p.adviceTotal * 100).toFixed(1) + '%' : '—';
+  var userPct = p.userTotal ? (p.userWins / p.userTotal * 100).toFixed(1) + '%' : '—';
+  html += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;margin-bottom:8px;">';
+  var cards = [
+    ['进度', p.index + ' / ' + total + ' 手', '#e0e0e0'],
+    ['引擎建议命中', p.adviceWins + '/' + p.adviceTotal + '（' + advPct + '）', p.adviceTotal ? (p.adviceWins / p.adviceTotal >= 0.5 ? '#4ecca3' : '#e94560') : '#888'],
+    ['你的猜测命中', p.userWins + '/' + p.userTotal + '（' + userPct + '）', p.userTotal ? (p.userWins / p.userTotal >= 0.5 ? '#4ecca3' : '#e94560') : '#888']
+  ];
+  for (var ci = 0; ci < cards.length; ci++) {
+    html += '<div style="background:rgba(255,255,255,0.04);border-radius:6px;padding:5px 8px;text-align:center;"><div style="font-size:10px;color:#888;">' + cards[ci][0] + '</div><div style="font-size:13px;font-weight:bold;color:' + cards[ci][2] + ';">' + cards[ci][1] + '</div></div>';
+  }
+  html += '</div>';
+  html += '<div style="font-size:11px;color:#888;margin-bottom:2px;">已揭示路单（最近 60 手）</div>';
+  html += '<div style="display:flex;flex-wrap:wrap;gap:3px;padding:6px;background:rgba(0,0,0,0.2);border-radius:6px;max-height:110px;overflow-y:auto;margin-bottom:8px;">';
+  if (p.index === 0) html += '<span style="font-size:11px;color:#666;">尚未揭示 — 点「下一手」开始</span>';
+  var startShow = Math.max(0, p.index - 60);
+  for (var i = startShow; i < p.index; i++) {
+    var r = p.road[i];
+    html += '<div style="width:24px;height:24px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:bold;background:' + (r === 'B' ? '#e94560' : (r === 'P' ? '#4ecca3' : '#ffd93d')) + ';color:' + (r === 'T' ? '#333' : '#fff') + ';">' + (r === 'B' ? '庄' : (r === 'P' ? '闲' : '和')) + '</div>';
+  }
+  html += '</div>';
+  if (!done) {
+    var an = practiceAnalyze(p.road.slice(0, p.index));
+    var adv = an && an.betAdvice ? an.betAdvice : null;
+    html += '<div style="padding:6px 8px;background:rgba(78,204,163,0.07);border-radius:6px;font-size:12px;color:#ccc;margin-bottom:8px;">';
+    if (p.index < 3) {
+      html += '⏳ 前 3 手为铺牌阶段，引擎暂无建议（继续点击「下一手」）';
+    } else if (adv && (adv.action === 'B' || adv.action === 'P')) {
+      html += '🧠 下一手引擎建议：<b>' + chartEscape(adv.strategy) + '</b> → <b style="color:' + (adv.action === 'B' ? '#e94560' : '#4ecca3') + ';">' + (adv.action === 'B' ? '庄' : '闲') + '</b>（信心：' + chartEscape(adv.confidence) + '）';
+    } else {
+      html += '🧠 下一手引擎建议：当前无可下注建议（观望）';
+    }
+    html += '</div>';
+    html += '<div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;font-size:12px;color:#aaa;">先猜一手(可选)：';
+    html += '<button class="btn btn-sm" style="font-size:12px;' + (p.userPick === 'B' ? 'background:#e94560;color:#fff;' : 'background:#2d2d44;color:#ccc;') + '" onclick="practicePick(\'B\')">👑 猜庄</button>';
+    html += '<button class="btn btn-sm" style="font-size:12px;' + (p.userPick === 'P' ? 'background:#4ecca3;color:#082032;' : 'background:#2d2d44;color:#ccc;') + '" onclick="practicePick(\'P\')">👤 猜闲</button>';
+    html += '</div>';
+    html += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">';
+    html += '<button class="btn btn-sm" style="background:#4ecca3;color:#082032;font-weight:bold;" onclick="practiceNext(1)">▶ 下一手</button>';
+    html += '<button class="btn btn-sm" style="background:#533483;color:#fff;" onclick="practiceNext(5)">▶▶ 自动 5 手</button>';
+    html += '<button class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="practiceResetCurrent()">↺ 重发本靴</button>';
+    html += '<button class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="practiceNewShoeAndRender()">🔄 换一副靴</button>';
+    html += '</div>';
+  } else {
+    html += '<div style="padding:8px;background:rgba(255,217,61,0.08);border-radius:6px;font-size:12px;color:#ffd93d;margin-bottom:8px;">🏁 本靴结束（' + total + ' 手）— 引擎建议命中 ' + p.adviceWins + '/' + p.adviceTotal + '（' + advPct + '）'
+      + (p.userTotal ? ' · 你的猜测命中 ' + p.userWins + '/' + p.userTotal + '（' + userPct + '）' : '') + '</div>';
+    html += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">';
+    html += '<button class="btn btn-sm" style="background:#4ecca3;color:#082032;font-weight:bold;" onclick="practiceNewShoeAndRender()">🔄 换一副靴（新 seed）</button>';
+    html += '<button class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="practiceResetCurrent()">↺ 重新发同一副</button>';
+    html += '</div>';
+  }
+  if (p.lastResult) {
+    var lr = p.lastResult;
+    html += '<div style="font-size:11px;color:#aaa;padding:4px 8px;background:rgba(255,255,255,0.03);border-radius:6px;margin-bottom:8px;line-height:1.6;">上一手 #' + lr.hand + '：<b style="color:' + (lr.outcome === 'B' ? '#e94560' : (lr.outcome === 'P' ? '#4ecca3' : '#ffd93d')) + ';">' + (lr.outcome === 'B' ? '庄' : (lr.outcome === 'P' ? '闲' : '和')) + '</b>';
+    if (lr.adviceWin !== null) html += ' · 引擎 ' + (lr.adviceAction === 'B' ? '打庄' : '打闲') + ' ' + (lr.adviceWin ? '✅ 命中' : '❌ 未中');
+    else html += ' · 引擎 ' + (lr.outcome === 'T' ? '和局不计' : '观望');
+    if (lr.userPick) html += ' · 你猜 ' + (lr.userPick === 'B' ? '庄' : '闲') + '（' + (lr.outcome === 'T' ? '和局不计' : (lr.userWin ? '✅ 命中' : '❌ 未中')) + '）';
+    html += '</div>';
+  }
+  html += '<div style="text-align:center;"><button class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="closeModal()">关闭</button></div>';
+  document.getElementById('modalBody').innerHTML = html;
+  modal.classList.add('show');
 }
 
 // ============================================================

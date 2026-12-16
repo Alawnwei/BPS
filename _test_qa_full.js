@@ -2216,6 +2216,110 @@ test('30.5 openSettings 渲染预设条（含按钮与当前预设）不抛异�
 });
 
 // ============================================================
+// Suite 31: 随机牌靴练习模式
+// ============================================================
+console.log('--- Suite 31: 随机牌靴练习模式 ---');
+
+test('31.1 dealPracticeShoe 8副牌发牌器（可复现 + 分布接近理论）', function() {
+  var a = dealPracticeShoe(42);
+  var b = dealPracticeShoe(42);
+  assertEquals(a.road.join(''), b.road.join(''), 'same seed reproducible');
+  assert(a.road.length >= 60 && a.road.length <= 92, 'shoe length sensible: ' + a.road.length);
+  var cnt = { B: 0, P: 0, T: 0 };
+  for (var i = 0; i < a.road.length; i++) {
+    assert('BPT'.indexOf(a.road[i]) >= 0, 'valid outcome');
+    cnt[a.road[i]]++;
+  }
+  assertEquals(cnt.B, a.counts.B);
+  assertEquals(cnt.P, a.counts.P);
+  assertEquals(cnt.T, a.counts.T);
+  var B = 0, P = 0, T = 0;
+  for (var s = 1; s <= 40; s++) { var sh = dealPracticeShoe(s); B += sh.counts.B; P += sh.counts.P; T += sh.counts.T; }
+  var tot = B + P + T;
+  assert(Math.abs(B / tot - 0.4586) < 0.025, 'B share near 45.86%: ' + (B / tot).toFixed(3));
+  assert(Math.abs(T / tot - 0.0952) < 0.02, 'T share near 9.52%: ' + (T / tot).toFixed(3));
+});
+
+test('31.2 practiceStep 流程/计分（和局不计、猜后清零）', function() {
+  resetAll();
+  practiceNewShoe(42);
+  assertEquals(_practice.index, 0);
+  for (var i = 0; i < 10; i++) practiceStep(1);
+  assertEquals(_practice.index, 10);
+  assert(_practice.adviceTotal <= 10 && _practice.adviceWins <= _practice.adviceTotal, 'advice counters sane');
+  // 确定性：和局手不计入任何命中统计
+  _practice = { seed: 2, road: ['B', 'B', 'B', 'T', 'T'], counts: { B: 3, P: 0, T: 2 }, index: 3,
+    userPick: 'B', adviceTotal: 0, adviceWins: 0, userTotal: 0, userWins: 0, lastResult: null };
+  var lr = practiceStep(1);
+  assertEquals(lr.outcome, 'T');
+  assertEquals(lr.userWin, null, 'tie not evaluated');
+  assertEquals(_practice.userTotal, 0);
+  assertEquals(_practice.adviceTotal, 0);
+  assertEquals(_practice.userPick, null, 'pick cleared after reveal');
+  // 发完靴后不再前进
+  practiceStep(99);
+  var idx = _practice.index;
+  assertEquals(idx, 5);
+  practiceStep(1);
+  assertEquals(_practice.index, idx, 'no step past shoe end');
+});
+
+test('31.3 practiceAnalyze 隔离：不污染真实 road/sessionLog/threeRoadState', function() {
+  resetAll();
+  state.road = ['B', 'P', 'B', 'P', 'B'];
+  state.sessionLog = [{ actualResult: 'B', profitImpact: 95 }];
+  state.sessionStats = { roundsPlayed: 3, roundsWon: 2, roundsLost: 1, roundsTied: 0, profitLoss: 100, strategyStats: {} };
+  var capBefore = state.capital;
+  var trsBefore = JSON.stringify(state.threeRoadState);
+  var res = practiceAnalyze(['P', 'P', 'P', 'B', 'B', 'B']);
+  assert(res && typeof res === 'object' && Array.isArray(res.suggestions), 'returns analysis object');
+  assertEquals(state.road.join(''), 'BPBPB', 'road restored');
+  assertEquals(state.sessionLog.length, 1, 'sessionLog restored');
+  assertEquals(JSON.stringify(state.threeRoadState), trsBefore, 'threeRoadState restored');
+  assertEquals(state.capital, capBefore, 'capital untouched');
+  // 完整跑一靴，统计/路单/资金均不变
+  practiceNewShoe(7);
+  practiceStep(999);
+  assertEquals(_practice.index, _practice.road.length, 'whole shoe revealed');
+  assertEquals(state.road.join(''), 'BPBPB', 'road still untouched after full shoe');
+  assertEquals(state.sessionLog.length, 1, 'sessionLog still untouched');
+  assertEquals(state.capital, capBefore, 'capital still untouched');
+  assertEquals(state.sessionStats.roundsPlayed, 3, 'stats untouched');
+});
+
+test('31.4 练习面板渲染（进行中/结束态）与入口按钮', function() {
+  resetAll();
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    practiceNewShoe(42);
+    renderPracticeModal();
+    var h = cache['modalBody'].innerHTML;
+    assert(cache['modalTitle'].textContent.indexOf('随机靴练习') >= 0, 'title');
+    assert(h.indexOf('下一手') >= 0 && h.indexOf('自动 5 手') >= 0, 'controls');
+    assert(h.indexOf('猜庄') >= 0 && h.indexOf('猜闲') >= 0, 'guess buttons');
+    assert(h.indexOf('不保存') >= 0, 'disclaimer: not saved');
+    assert(h.indexOf('尚未揭示') >= 0, 'initial empty road hint');
+    practiceStep(2); // 进行中
+    renderPracticeModal();
+    var h2 = cache['modalBody'].innerHTML;
+    assert(h2.indexOf('铺牌阶段') >= 0 || h2.indexOf('引擎建议') >= 0 || h2.indexOf('观察') >= 0, 'advice line while in progress');
+    practiceStep(999);
+    renderPracticeModal();
+    var h3 = cache['modalBody'].innerHTML;
+    assert(h3.indexOf('本靴结束') >= 0, 'exhausted state');
+    assert(h3.indexOf('换一副靴') >= 0 && h3.indexOf('重新发同一副') >= 0, 'end controls');
+    practiceResetCurrent();
+    assertEquals(_practice.index, 0, 'reset current shoe');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+  assert(html.indexOf('openPracticeMode()') >= 0, 'toolbar entry exists');
+  assert(html.indexOf('随机靴练习') >= 0, 'button label exists');
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');
