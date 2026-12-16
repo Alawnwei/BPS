@@ -2448,6 +2448,133 @@ test('32.5 盲测挑战：隐藏建议 → 50 手结算 → 本机最佳记录',
 });
 
 // ============================================================
+// Suite 33: 靴库回放练习（P0-2）+ 钱包峰值/回撤/ROI（P0-3）
+// ============================================================
+console.log('--- Suite 33: 靴库回放 + 钱包风险指标 ---');
+
+test('33.1 walletStats 累计盈亏峰值 / 谷底 / 最大回撤 / ROI', function() {
+  resetAll();
+  state.walletSettings = { rebateMode: 'flow', rebateRate: 0 };
+  state.walletLog = [
+    { id: 1, side: 'B', amount: 100, outcome: 'B', net: 100 },
+    { id: 2, side: 'B', amount: 300, outcome: 'P', net: -300 },
+    { id: 3, side: 'B', amount: 50, outcome: 'B', net: 50 }
+  ];
+  var s = walletStats();
+  assert(Math.abs(s.peakNet - 100) < 1e-9, 'peakNet 100 got ' + s.peakNet);
+  assert(Math.abs(s.troughNet - (-200)) < 1e-9, 'troughNet -200 got ' + s.troughNet);
+  assert(Math.abs(s.maxDrawdown - 300) < 1e-9, 'maxDrawdown 300 got ' + s.maxDrawdown);
+  assert(Math.abs(s.netCash - (-150)) < 1e-9, 'netCash -150');
+  assert(Math.abs(s.turnover - 450) < 1e-9, 'turnover 450');
+  assert(Math.abs(s.roiCash - (-150 / 450)) < 1e-9, 'roiCash');
+  assert(Math.abs(s.roiNet - (-150 / 450)) < 1e-9, 'roiNet (no rebate)');
+  // 1% 返水按流水
+  state.walletSettings = { rebateMode: 'flow', rebateRate: 1 };
+  var s2 = walletStats();
+  assert(Math.abs(s2.netRebate - 4.5) < 1e-9, 'rebate 4.5');
+  assert(Math.abs(s2.roiNet - ((-150 + 4.5) / 450)) < 1e-9, 'roiNet incl rebate');
+  // 全赢路径：谷底为 0，回撤为 0
+  state.walletLog = [{ id: 1, side: 'P', amount: 100, outcome: 'P', net: 100 }];
+  state.walletSettings = { rebateMode: 'flow', rebateRate: 0 };
+  var s3 = walletStats();
+  assert(Math.abs(s3.peakNet - 100) < 1e-9 && Math.abs(s3.troughNet) < 1e-9 && Math.abs(s3.maxDrawdown) < 1e-9, 'win-only path metrics');
+  state.walletLog = [];
+});
+
+test('33.2 buildShoeLibraryHTML 列表 / 计数 / 空态', function() {
+  resetAll();
+  var h0 = buildShoeLibraryHTML();
+  assert(h0.indexOf('观察靴（0 靴）') >= 0 && h0.indexOf('暂无观察靴') >= 0, 'empty observed');
+  assert(h0.indexOf('历史会话（0 场）') >= 0 && h0.indexOf('暂无历史会话') >= 0, 'empty sessions');
+  state.observedShoes = [{ id: 1, date: '2026-12-01', rounds: 4, road: ['B', 'P', 'T', 'B'] }];
+  state.completedSessions = [{ road: ['B', 'P'], profitLoss: 95, startTime: Date.now() - 5000, sessionLog: [] }];
+  var h = buildShoeLibraryHTML();
+  assert(h.indexOf('观察靴（1 靴）') >= 0 && h.indexOf('观察靴 #1') >= 0, 'observed listed');
+  assert(h.indexOf('2026-12-01') >= 0 && h.indexOf('4 手 · 庄2/闲1/和1') >= 0, 'observed counts');
+  assert(h.indexOf('practiceReplayObserved(0)') >= 0, 'observed replay button');
+  assert(h.indexOf('历史会话（1 场）') >= 0 && h.indexOf('会话 #1') >= 0, 'session listed');
+  assert(h.indexOf('+95') >= 0 && h.indexOf('practiceReplaySession(0)') >= 0, 'session replay button');
+  assert(html.indexOf('openShoeLibrary()') >= 0 && html.indexOf('🗂 靴库') >= 0, 'toolbar entry exists');
+  state.observedShoes = []; state.completedSessions = [];
+});
+
+test('33.3 practiceReplayObserved / practiceReplaySession 从路单建练习', function() {
+  resetAll();
+  state.observedShoes = [{ id: 1, date: '2026-12-01', road: ['P', 'B', 'P', 'B', 'T'] }];
+  state.completedSessions = [{ road: ['B', 'B', 'P'], profitLoss: -100, startTime: Date.now() - 1000, sessionLog: [] }];
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    practiceReplayObserved(0);
+    assertEquals(_practice.road.join(''), 'PBPBT', 'replay observed road');
+    assertEquals(_practice.seed, null, 'replay has no seed');
+    assert(_practice.sourceLabel.indexOf('观察靴 #1') >= 0 && _practice.sourceLabel.indexOf('2026-12-01') >= 0, 'label: ' + _practice.sourceLabel);
+    assertEquals(_practice.index, 0);
+    assertEquals(_practice.history.length, 0);
+    practiceReplaySession(0);
+    assertEquals(_practice.road.join(''), 'BBP', 'replay session road');
+    assert(_practice.sourceLabel.indexOf('历史会话 #1') >= 0, 'session label: ' + _practice.sourceLabel);
+    // 非法索引：不改动当前 _practice
+    practiceReplayObserved(99);
+    assertEquals(_practice.road.join(''), 'BBP', 'invalid index keeps state');
+    assertEquals(practiceNewShoeFromRoad([], 'x'), null, 'empty road returns null');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+  state.observedShoes = []; state.completedSessions = [];
+});
+
+test('33.4 renderPracticeModal 回放模式显示来源与选靴按钮，随机靴仍显示 seed', function() {
+  resetAll();
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    practiceNewShoeFromRoad(['B', 'P', 'B', 'P'], '观察靴 #2');
+    renderPracticeModal();
+    var h = cache['modalBody'].innerHTML;
+    assert(h.indexOf('回放练习') >= 0, 'replay label');
+    assert(h.indexOf('来源:') >= 0 && h.indexOf('观察靴 #2') >= 0, 'source shown');
+    assert(h.indexOf('选靴回放') >= 0 && h.indexOf('openShoeLibrary()') >= 0, 'library button in practice modal');
+    assert(h.indexOf('不保存') >= 0, 'disclaimer kept');
+    practiceNewShoe(42);
+    renderPracticeModal();
+    var h2 = cache['modalBody'].innerHTML;
+    assert(h2.indexOf('seed:') >= 0 && h2.indexOf('42') >= 0, 'random shoe shows seed');
+    assert(h2.indexOf('随机靴练习') >= 0 || cache['modalTitle'].textContent.indexOf('随机靴练习') >= 0, 'title kept');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+});
+
+test('33.5 会话详情显示 ROI（盈亏/流水）', function() {
+  resetAll();
+  state.completedSessions = [{
+    startTime: Date.now() - 9000, endTime: Date.now(), road: ['B', 'P'], profitLoss: 50,
+    sessionLog: [
+      { isPreload: false, actualResult: 'B', profitImpact: 95, recommendation: { strategy: '策略X', action: 'B' } },
+      { isPreload: false, actualResult: 'P', profitImpact: -45, recommendation: { strategy: '策略X', action: 'P' } }
+    ],
+    sessionStats: { roundsPlayed: 2, roundsWon: 1, roundsLost: 1, roundsTied: 0, strategyStats: {}, profitLoss: 50, turnover: 500 },
+    chaseStats: {}, initCapital: 10000, finalCapital: 10050, preloadCount: 0, isLiveMode: true
+  }];
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    showSessionDetail(0);
+    var h = cache['modalBody'].innerHTML;
+    assert(h.indexOf('ROI:') >= 0, 'ROI label');
+    assert(h.indexOf('+10.0%') >= 0, 'ROI = 50/500 = +10.0%');
+    assert(h.indexOf('流水 500') >= 0 || h.indexOf('500') >= 0, 'turnover shown');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+  state.completedSessions = [];
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

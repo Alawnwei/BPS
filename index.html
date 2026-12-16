@@ -624,6 +624,7 @@ body {
     <button class="btn btn-sm" style="background:#533483;color:#fff;" onclick="openSettings()">⚙️ 设置</button>
     <button class="btn btn-sm" style="background:#0f3a1e;color:#4ecca3;border:1px solid rgba(78,204,163,0.4);" onclick="openWallet()" title="真实钱包 EV 审计：记录你真实下注的金额/桌型/抽水与返水，算每手真实损耗与返水抵扣后 EV">💼 钱包EV</button>
     <button class="btn btn-sm" style="background:#2b1a4a;color:#b48cff;border:1px solid rgba(155,89,182,0.5);" onclick="openPracticeMode()" title="随机靴练习：8 副牌真实发牌规则逐手揭示，练看路/执行；不计入任何统计、不保存">🎲 随机靴练习</button>
+    <button class="btn btn-sm" style="background:#1c2b4a;color:#8fb8ff;border:1px solid rgba(57,135,229,0.45);" onclick="openShoeLibrary()" title="靴库：浏览观察靴/历史会话，选一靴回放进练习模式（只读不保存）">🗂 靴库</button>
     <button class="btn btn-sm" style="background:#533483;color:#fff;" onclick="openReview()">📊 复盘</button>
     <span style="flex:1;"></span>
     <span id="headerTimer" style="font-size:11px;color:#888;align-self:center;"></span>
@@ -10433,7 +10434,7 @@ function walletAdd(entry) {
 }
 // 汇总：流水=全部投注额；净现金=Σ结算；返水按模式(flow=流水×率 / loss=净输×率)
 function walletStats() {
-  var s = { count: 0, turnover: 0, netCash: 0, netRebate: 0, buckets: {}, rebateMode: (state.walletSettings || {}).rebateMode || 'flow', rebateRate: (state.walletSettings || {}).rebateRate || 0 };
+  var s = { count: 0, turnover: 0, netCash: 0, netRebate: 0, peakNet: 0, troughNet: 0, maxDrawdown: 0, buckets: {}, rebateMode: (state.walletSettings || {}).rebateMode || 'flow', rebateRate: (state.walletSettings || {}).rebateRate || 0 };
   var log = state.walletLog || [];
   for (var i = 0; i < log.length; i++) {
     var e = log[i];
@@ -10441,6 +10442,11 @@ function walletStats() {
     s.count++; s.turnover += a;
     var net = (typeof e.net === 'number') ? e.net : walletSettle(e);
     s.netCash += net;
+    // 累计盈亏曲线指标：峰值 / 谷底 / 最大回撤（从峰值到后续谷底的最大跌幅）
+    if (s.netCash > s.peakNet) s.peakNet = s.netCash;
+    if (s.netCash < s.troughNet) s.troughNet = s.netCash;
+    var ddNow = s.peakNet - s.netCash;
+    if (ddNow > s.maxDrawdown) s.maxDrawdown = ddNow;
     var bk = (e.side === 'B') ? '庄·5%佣' : (e.side === 'Bez') ? '庄·免佣EZ' : (e.side === 'P') ? '闲' : (e.side === 'T') ? '和' : '边注';
     if (!s.buckets[bk]) s.buckets[bk] = { count: 0, turnover: 0, net: 0 };
     s.buckets[bk].count++; s.buckets[bk].turnover += a; s.buckets[bk].net += net;
@@ -10453,6 +10459,8 @@ function walletStats() {
   s.netLossRate = s.turnover > 0 ? (-s.netTotal / s.turnover) : 0;      // 含返水后损耗/流水（可为负=赢）
   s.needRebateToBreakEven = s.turnover > 0 ? (Math.max(-s.netCash, 0) / s.turnover) : 0; // 现金口径打平所需返水率
   s.avgNetPerBet = s.count > 0 ? (s.netTotal / s.count) : 0;
+  s.roiCash = s.turnover > 0 ? (s.netCash / s.turnover) : 0;  // 现金 ROI
+  s.roiNet = s.turnover > 0 ? (s.netTotal / s.turnover) : 0;  // 含返水 ROI
   return s;
 }
 
@@ -10681,7 +10689,11 @@ function renderWalletZones() {
       ['净损益(含返水)', walletFmt(s.netTotal), s.netTotal >= 0 ? '#4ecca3' : '#e94560'],
       ['现金损耗/流水', (s.cashLossRate * 100).toFixed(2) + '%', '#e94560'],
       ['含返水后损耗/流水', ((s.netLossRate * 100)).toFixed(2) + '%', s.netLossRate <= 0 ? '#4ecca3' : '#ffd93d'],
-      ['每手平均净额', walletFmt(s.avgNetBet), s.avgNetBet >= 0 ? '#4ecca3' : '#e94560']
+      ['每手平均净额', walletFmt(s.avgNetBet), s.avgNetBet >= 0 ? '#4ecca3' : '#e94560'],
+      ['累计盈亏峰值', walletFmt(s.peakNet), '#b9c6da'],
+      ['累计盈亏谷底', walletFmt(s.troughNet), s.troughNet < 0 ? '#e94560' : '#888'],
+      ['最大回撤', s.maxDrawdown > 0 ? ('-' + Math.round(s.maxDrawdown).toLocaleString()) : '0', s.maxDrawdown > 0 ? '#e94560' : '#888'],
+      ['ROI(含返水)', s.turnover > 0 ? ((s.roiNet >= 0 ? '+' : '') + (s.roiNet * 100).toFixed(2) + '%') : '—', s.turnover > 0 ? (s.roiNet >= 0 ? '#4ecca3' : '#e94560') : '#888']
     ];
     for (var i = 0; i < cards.length; i++) {
       html += '<div style="background:rgba(255,255,255,0.04);border-radius:6px;padding:6px 8px;text-align:center;"><div style="font-size:10px;color:#888;">' + cards[i][0] + '</div><div style="font-size:13px;font-weight:bold;color:' + cards[i][2] + ';margin-top:2px;">' + cards[i][1] + '</div></div>';
@@ -10909,12 +10921,12 @@ function dealPracticeShoe(seed) {
   return { seed: seed, road: road, counts: counts };
 }
 
-function practiceNewShoe(seed) {
-  var sh = dealPracticeShoe(seed);
-  _practice = {
-    seed: sh.seed,
-    road: sh.road,
-    counts: sh.counts,
+function _practiceMakeState(road, counts, seed, sourceLabel) {
+  return {
+    seed: (seed === undefined) ? null : seed,
+    sourceLabel: sourceLabel || null,
+    road: road,
+    counts: counts,
     index: 0,
     userPick: null,
     adviceTotal: 0,
@@ -10927,7 +10939,46 @@ function practiceNewShoe(seed) {
     blind: false,     // 盲测挑战：隐藏引擎建议
     challenge: null   // { target, total, wins, done, best }
   };
+}
+
+function practiceNewShoe(seed) {
+  var sh = dealPracticeShoe(seed);
+  _practice = _practiceMakeState(sh.road, sh.counts, sh.seed, null);
   return _practice;
+}
+
+// 从已有路单（观察靴 / 历史会话）建练习：逐手回放（借 Baccarat Roadmap Studio 的 shoe replay 思路）
+function practiceNewShoeFromRoad(road, label) {
+  var counts = { B: 0, P: 0, T: 0 };
+  var clean = [];
+  var src = road || [];
+  for (var i = 0; i < src.length; i++) {
+    var r = src[i];
+    if (r === 'B' || r === 'P' || r === 'T') {
+      clean.push(r);
+      counts[r]++;
+    }
+  }
+  if (clean.length === 0) return null;
+  _practice = _practiceMakeState(clean, counts, null, label || '历史靴');
+  return _practice;
+}
+
+function practiceReplayObserved(idx) {
+  var shoes = state.observedShoes || [];
+  var sh = shoes[idx];
+  if (!sh || !sh.road || !sh.road.length) { alert('该靴没有可回放的路单数据'); return; }
+  var label = '观察靴 #' + (idx + 1) + (sh.date ? ' · ' + sh.date : '');
+  practiceNewShoeFromRoad(sh.road, label);
+  renderPracticeModal();
+}
+
+function practiceReplaySession(idx) {
+  var sessions = state.completedSessions || [];
+  var ses = sessions[idx];
+  if (!ses || !ses.road || !ses.road.length) { alert('该会话没有可回放的路单数据'); return; }
+  practiceNewShoeFromRoad(ses.road, '历史会话 #' + (idx + 1));
+  renderPracticeModal();
 }
 
 function practiceGetBest() {
@@ -11148,6 +11199,67 @@ function buildPracticeAccuracySVG(practice) {
   return svg;
 }
 
+// ============================================================
+// 靴库：浏览观察靴 / 历史会话，选一靴回放进练习模式（只读，不改数据）
+// ============================================================
+function buildShoeLibraryHTML() {
+  var html = '';
+  var shoes = state.observedShoes || [];
+  html += '<div style="margin-bottom:8px;padding:6px 8px;background:rgba(57,135,229,0.08);border:1px solid rgba(57,135,229,0.28);border-radius:8px;font-size:11px;color:#9fb4d0;line-height:1.6;">'
+    + '🗂 选择一靴回放进「随机靴练习」：逐手揭示、可猜庄/闲、看准确率曲线；<b style="color:#7fb2f0;">只读回放，不写入任何统计 / 不保存</b></div>';
+  html += '<div style="font-size:12px;font-weight:bold;color:#4ecca3;margin:6px 0 4px 0;">🔬 观察靴（' + shoes.length + ' 靴）</div>';
+  if (shoes.length === 0) {
+    html += '<div style="font-size:11px;color:#666;margin-bottom:8px;">暂无观察靴（观察模式每采完一靴会存到这里）</div>';
+  } else {
+    html += '<div style="max-height:220px;overflow-y:auto;margin-bottom:8px;">';
+    for (var i = shoes.length - 1; i >= 0; i--) {
+      var sh = shoes[i] || {};
+      var road = sh.road || [];
+      var b = 0, p2 = 0, t = 0;
+      for (var r = 0; r < road.length; r++) {
+        if (road[r] === 'B') b++; else if (road[r] === 'P') p2++; else if (road[r] === 'T') t++;
+      }
+      var dateStr = sh.date ? String(sh.date) : '—';
+      html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 6px;border-bottom:1px solid rgba(255,255,255,0.05);font-size:11px;color:#bbb;">'
+        + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">观察靴 #' + (i + 1) + ' · ' + chartEscape(dateStr) + ' · ' + road.length + ' 手 · 庄' + b + '/闲' + p2 + '/和' + t + '</span>'
+        + '<button class="btn btn-sm" style="font-size:10px;padding:2px 8px;background:#2b1a4a;color:#b48cff;border:1px solid rgba(155,89,182,0.5);" onclick="practiceReplayObserved(' + i + ')">▶ 回放</button>'
+        + '</div>';
+    }
+    html += '</div>';
+  }
+  var sessions = state.completedSessions || [];
+  html += '<div style="font-size:12px;font-weight:bold;color:#ffd93d;margin:6px 0 4px 0;">📜 历史会话（' + sessions.length + ' 场）</div>';
+  if (sessions.length === 0) {
+    html += '<div style="font-size:11px;color:#666;margin-bottom:8px;">暂无历史会话</div>';
+  } else {
+    html += '<div style="max-height:220px;overflow-y:auto;margin-bottom:8px;">';
+    for (var j = sessions.length - 1; j >= 0; j--) {
+      var ses = sessions[j] || {};
+      var sroad = ses.road || [];
+      var pl = Number(ses.profitLoss) || 0;
+      var stTxt = '';
+      if (ses.startTime) {
+        var sd = new Date(ses.startTime);
+        stTxt = (sd.getMonth() + 1) + '/' + sd.getDate() + ' ' + String(sd.getHours()).padStart(2, '0') + ':' + String(sd.getMinutes()).padStart(2, '0') + ' · ';
+      }
+      html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 6px;border-bottom:1px solid rgba(255,255,255,0.05);font-size:11px;color:#bbb;">'
+        + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">会话 #' + (j + 1) + ' · ' + stTxt + sroad.length + ' 手 · <span style="color:' + (pl >= 0 ? '#4ecca3' : '#e94560') + ';">' + (pl >= 0 ? '+' : '') + pl.toLocaleString() + '</span></span>'
+        + '<button class="btn btn-sm" style="font-size:10px;padding:2px 8px;background:#2b1a4a;color:#b48cff;border:1px solid rgba(155,89,182,0.5);" onclick="practiceReplaySession(' + j + ')">▶ 回放</button>'
+        + '</div>';
+    }
+    html += '</div>';
+  }
+  html += '<div style="text-align:center;"><button class="btn btn-sm" style="background:#2d2d44;color:#aaa;" onclick="closeModal()">关闭</button></div>';
+  return html;
+}
+
+function openShoeLibrary() {
+  var modal = document.getElementById('modalOverlay');
+  document.getElementById('modalTitle').textContent = '🗂 靴库 · 选靴回放';
+  document.getElementById('modalBody').innerHTML = buildShoeLibraryHTML();
+  modal.classList.add('show');
+}
+
 function openPracticeMode() {
   practiceNewShoe();
   renderPracticeModal();
@@ -11159,9 +11271,13 @@ function renderPracticeModal() {
   var modal = document.getElementById('modalOverlay');
   document.getElementById('modalTitle').textContent = '🎲 随机靴练习（不计入统计 · 不保存）';
   var html = '';
+  var isReplay = (p.seed === null || p.seed === undefined);
   html += '<div style="margin-bottom:8px;padding:6px 8px;background:rgba(57,135,229,0.08);border:1px solid rgba(57,135,229,0.28);border-radius:8px;font-size:11px;color:#9fb4d0;line-height:1.6;">'
-    + '🃏 8 副牌真实发牌规则随机靴 · 逐手揭示 · 引擎建议沿用当前策略启停设置 · <b style="color:#7fb2f0;">练习模式：不写入路单/会话/统计/钱包，不保存</b>'
-    + '<br>seed: <span style="color:#ffd93d;">' + p.seed + '</span>（同一 seed 牌靴可复现）</div>';
+    + (isReplay ? '🗂 回放练习（历史路单）' : '🃏 8 副牌真实发牌规则随机靴') + ' · 逐手揭示 · 引擎建议沿用当前策略启停设置 · <b style="color:#7fb2f0;">练习模式：不写入路单/会话/统计/钱包，不保存</b>'
+    + '<br>' + (isReplay
+        ? '来源: <span style="color:#ffd93d;">' + chartEscape(p.sourceLabel || '历史靴') + '</span>（回放模式：来自真实采集 / 历史路单）'
+        : 'seed: <span style="color:#ffd93d;">' + p.seed + '</span>（同一 seed 牌靴可复现）') + '</div>';
+  html += '<div style="margin:-4px 0 8px 0;"><button class="btn btn-sm" style="font-size:10px;padding:2px 8px;background:#1c2b4a;color:#8fb8ff;border:1px solid rgba(57,135,229,0.45);" onclick="openShoeLibrary()">🗂 选靴回放（观察靴 / 历史会话）</button></div>';
   var total = p.road.length;
   var done = p.index >= total;
   var advPct = p.adviceTotal ? (p.adviceWins / p.adviceTotal * 100).toFixed(1) + '%' : '—';
@@ -12329,6 +12445,10 @@ function showSessionDetail(index) {
   html += '<div>命中: ' + sWins + ' | 未中: ' + sLosses + ' | 和: ' + sTies + (sNoBet > 0 ? ' | 观望: ' + sNoBet : '') + '</div>';
   html += '<div>命中率: <b>' + wr + '%</b> (' + sWins + '/' + effRounds + ')</div>';
   html += '<div>本金: ' + s.initCapital.toLocaleString() + '</div>';
+  var sTurnover = (s.sessionStats && s.sessionStats.turnover) ? Number(s.sessionStats.turnover) : 0;
+  var sRoi = sTurnover > 0 ? (pl / sTurnover * 100) : null;
+  html += '<div>ROI: <b>' + (sRoi !== null ? ((sRoi >= 0 ? '+' : '') + sRoi.toFixed(1) + '%') : '—') + '</b>'
+    + (sTurnover > 0 ? '<span style="color:#888;font-size:10px;">（流水 ' + Math.round(sTurnover).toLocaleString() + '）</span>' : '') + '</div>';
 
   // 点数数据统计（如有）
   const ptEntries = s.sessionLog ? s.sessionLog.filter(function(l) { return l.bankerPoint != null && l.playerPoint != null; }) : [];
