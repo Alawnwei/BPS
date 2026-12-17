@@ -1591,6 +1591,12 @@ function initState() {
     state.strategyRecentResults = state.strategyRecentResults || {};
     state.strategyEnabled = state.strategyEnabled || {};
     state.strategyProgressionSelect = state.strategyProgressionSelect || {};
+    // 兼容旧存档（如 v2.1 本地版缺少这些字段）：缺失会导致 analyze() 内 calculateConfidenceDetailed/perceive
+    // 抛 TypeError 被 catch 吞掉 → 返回空 suggestions/betAdvice（界面表现为「无推荐策略 / 等待信号」）
+    state.strategyFailures = state.strategyFailures || {};
+    state.strategyWinStreaks = state.strategyWinStreaks || {};
+    state.currentBetOverride = state.currentBetOverride || 0;
+    state._bustAlertShown = state._bustAlertShown || false;
     // 默认禁用的策略（数据验证低于随机，需手动开启；其余策略默认启用）
     if (state.strategyEnabled['排排连高端玩法'] === undefined) {
       // 2026-09-03 复审(81靴/4976手重放, 报告 output/0024): 总53.0%(n=389) 未过校正线；但闲向58.8%(n=199)仍在观察、

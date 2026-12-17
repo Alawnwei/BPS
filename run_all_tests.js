@@ -5,7 +5,7 @@
 // ============================================================
 
 var tests = [
-  { file: '_test_qa_full.js',        name: '原有测试 (Suites 1-37)',       expected: 229 },
+  { file: '_test_qa_full.js',        name: '原有测试 (Suites 1-38)',       expected: 230 },
   { file: '_test_kr1_ux.js',         name: 'KR-1 E层用户体验 (48 tests)', expected: 48 },
   { file: '_test_kr2_security.js',   name: 'KR-2 D层安全质量 (39 tests)', expected: 39 },
   { file: '_test_kr3_business.js',   name: 'KR-3 C层业务逻辑 (54 tests)', expected: 54 },
@@ -108,7 +108,7 @@ var report = [
 
 // Add KR rows
 var krData = [
-  { kr: '原有', layer: 'Suites 1-37', count: 229, pass: 0, fail: 0 },
+  { kr: '原有', layer: 'Suites 1-38', count: 230, pass: 0, fail: 0 },
   { kr: 'KR-1', layer: 'E层 用户体验', count: 48, pass: 0, fail: 0 },
   { kr: 'KR-2', layer: 'D层 安全质量', count: 39, pass: 0, fail: 0 },
   { kr: 'KR-3', layer: 'C层 核心业务', count: 54, pass: 0, fail: 0 },

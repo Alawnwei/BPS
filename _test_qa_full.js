@@ -3136,6 +3136,51 @@ test('37.6 移动端细节：计算器对比表横向滚动 + 数字输入防 iO
 });
 
 // ============================================================
+// Suite 38: 旧存档兼容回归（缺 strategyWinStreaks/strategyFailures → 不再无推荐）
+// ============================================================
+console.log('--- Suite 38: 旧存档缺字段兼容（无推荐修复） ---');
+
+test('38.1 旧存档缺 strategyWinStreaks/strategyFailures 时 initState 补齐且 analyze/render 出推荐', function() {
+  // 模拟 v2.1 本地版存档：没有 strategyWinStreaks（也没有 strategyFailures / currentBetOverride 等）
+  var saved = {
+    road: ['B', 'P', 'B', 'P', 'B', 'P'], capital: 10000, initCapital: 10000,
+    sessionStart: Date.now(), alertsCleared: false, sessionLog: [],
+    settings: {}, completedSessions: [],
+    dailyStats: { date: new Date().toISOString().slice(0, 10), totalPL: 0, sessionsCount: 0 },
+    locked: false,
+    sessionStats: { roundsPlayed: 0, roundsWon: 0, roundsLost: 0, roundsTied: 0, roundsNoBet: 0, profitLoss: 0, strategyStats: {}, turnover: 0 },
+    strategyRecentResults: {}, strategyEnabled: {}, customStrategies: [],
+    chaseState: null, chaseStats: {}, selectedCustomStrategy: null, preloadCount: 0, isLiveMode: true
+  };
+  global.localStorage._d = { baccarat_state: JSON.stringify(saved) };
+  initState();
+  assert(state.strategyFailures && typeof state.strategyFailures === 'object', 'strategyFailures defaulted');
+  assert(state.strategyWinStreaks && typeof state.strategyWinStreaks === 'object', 'strategyWinStreaks defaulted');
+  assertEquals(state.currentBetOverride, 0, 'currentBetOverride defaulted');
+  assertEquals(state._bustAlertShown, false, '_bustAlertShown defaulted');
+  if (typeof clearErrorLog === 'function') clearErrorLog();
+  var a = analyze();
+  assert(a.suggestions.length > 0, 'suggestions non-empty after loading old save, got ' + a.suggestions.length);
+  assert(a.betAdvice && (a.betAdvice.action === 'B' || a.betAdvice.action === 'P'), 'betAdvice has direction');
+  var elog = (typeof getErrorLog === 'function') ? getErrorLog() : [];
+  assertEquals(elog.length, 0, 'no analyze errors logged: ' + JSON.stringify(elog).slice(0, 200));
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    _cachedAnalysis = a;
+    renderSuggestions();
+    renderBetAdvice();
+    assert(cache['suggestionCount'].textContent.indexOf('条') >= 0, 'suggestion count rendered: ' + cache['suggestionCount'].textContent);
+    assert(cache['betAdviceLabel'].textContent.indexOf('等待信号') === -1, 'bet advice label rendered: ' + cache['betAdviceLabel'].textContent);
+  } finally {
+    global.document.getElementById = origGet;
+    _cachedAnalysis = null;
+    global.localStorage._d = {};
+  }
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');
