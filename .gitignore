@@ -1,18 +1,6 @@
-.claude/settings.local.json
-baccarat-data.json
 .claude/
-output/
+baccarat-data.json
 data/
-_review_math_analysis.py
-_test_kr1_ux.js
-_test_kr2_security.js
-_test_kr3_business.js
-_test_kr4_ops.js
-_test_qa_full.js
-export_obs_0801_0802.js
-gen_report.js
-Readme.md
-run_all_tests.js
 
 # 离线风险模拟报告（含个人盈亏数据，仅保留本地）
 risk_report.md
