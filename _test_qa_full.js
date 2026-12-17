@@ -3374,6 +3374,113 @@ test('40.6 追趋势标题与速查去夸大', function() {
 });
 
 // ============================================================
+// Suite 41: 平台限红（单注最低 20 / 最高 2,000,000）
+// ============================================================
+console.log('--- Suite 41: 平台限红 20–2,000,000 ---');
+
+test('41.1 clampBetAmount 边界与 0 保持', function() {
+  assertEquals(MIN_BET_AMOUNT, 20);
+  assertEquals(MAX_BET_AMOUNT, 2000000);
+  assertEquals(clampBetAmount(0), 0, '0 stays 0 (no bet)');
+  assertEquals(clampBetAmount(-5), 0, 'negative -> 0');
+  assertEquals(clampBetAmount(5), 20, 'below min -> 20');
+  assertEquals(clampBetAmount(19), 20, '19 -> 20');
+  assertEquals(clampBetAmount(20), 20, 'min boundary');
+  assertEquals(clampBetAmount(500), 500, 'within range unchanged');
+  assertEquals(clampBetAmount(1999999), 1999999, 'just below max');
+  assertEquals(clampBetAmount(2000000), 2000000, 'max boundary');
+  assertEquals(clampBetAmount(2000001), 2000000, 'above max -> 2,000,000');
+  assertEquals(clampBetAmount(50000000), 2000000, 'huge -> cap');
+  assertEquals(clampBetAmount(19.6), 20, 'rounded then clamped');
+  assertEquals(clampBetAmount(NaN), 0, 'NaN -> 0');
+});
+
+test('41.2 execute / renderBetAdvice / renderBetControls 统一夹取', function() {
+  resetAll();
+  // execute()：capital=100，高信心 4% = 4 → 夹到 20；capital=1e8，4% = 4e6 → 夹到 2,000,000
+  var ex1 = execute({ betAdvice: { strategy: '追趋势', action: 'B', confidence: '高' } },
+    { capital: 100, settings: state.settings, isLiveMode: false, betSizeMultiplier: 1.0 });
+  assertEquals(ex1.betSize, 20, 'execute min clamp');
+  var ex2 = execute({ betAdvice: { strategy: '追趋势', action: 'B', confidence: '高' } },
+    { capital: 100000000, settings: state.settings, isLiveMode: false, betSizeMultiplier: 1.0 });
+  assertEquals(ex2.betSize, 2000000, 'execute max clamp');
+  // renderBetAdvice 展示
+  state.isLiveMode = true;
+  state.road = ['B', 'P', 'B', 'P']; // 小三打法 P，中信心 5%
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    state.capital = 100; // 5% = 5 → 20
+    var a = analyze();
+    _cachedAnalysis = a;
+    renderBetAdvice();
+    assert(/advice-bet-amount[^>]*>[^<]*20<\/div>/.test(cache['betAdvicePanel'].innerHTML), 'advice shows min 20: ' + cache['betAdvicePanel'].innerHTML.match(/advice-bet-amount[^>]*>[^<]*<\/div>/));
+    assert(cache['betAdvicePanel'].innerHTML.indexOf('平台限红：单注 20 – 2,000,000') >= 0, 'platform limit note shown');
+    state.capital = 100000000; // 5% = 5,000,000 → 2,000,000
+    _cachedAnalysis = analyze();
+    renderBetAdvice();
+    assert(/advice-bet-amount[^>]*>[^<]*2,000,000<\/div>/.test(cache['betAdvicePanel'].innerHTML), 'advice shows max 2,000,000');
+    // renderBetControls 提示同样夹取
+    state.capital = 100;
+    _cachedAnalysis = analyze();
+    renderBetControls();
+    assert(cache['betAmountHint'].textContent.indexOf('推荐: 20') >= 0, 'controls hint min 20: ' + cache['betAmountHint'].textContent);
+  } finally {
+    global.document.getElementById = origGet;
+    _cachedAnalysis = null;
+  }
+});
+
+test('41.3 addResult 实际注码 / 自定义覆盖 / 输入框 夹取', function() {
+  resetAll();
+  state.isLiveMode = true;
+  state.road = ['B', 'P', 'B', 'P']; // 首选：小三打法 → 打闲（中信心 5%）
+  state.capital = 100; // 5% = 5 → 20
+  addResult('P');
+  var lastLog = state.sessionLog[state.sessionLog.length - 1];
+  assertEquals(lastLog.recommendation.betAmount, 20, 'live recommended bet clamped to 20');
+  // 自定义覆盖过低 → 夹到 20
+  resetAll();
+  state.isLiveMode = true;
+  state.road = ['B', 'P', 'B', 'P'];
+  state.capital = 10000;
+  state.currentBetOverride = 5;
+  addResult('P');
+  lastLog = state.sessionLog[state.sessionLog.length - 1];
+  assertEquals(lastLog.recommendation.betAmount, 20, 'override below min -> 20');
+  assertEquals(state.currentBetOverride, 0, 'override reset after hand');
+  // 自定义覆盖过高 → 夹到 2,000,000
+  resetAll();
+  state.isLiveMode = true;
+  state.road = ['B', 'P', 'B', 'P'];
+  state.capital = 5000000;
+  state.currentBetOverride = 9999999;
+  addResult('P');
+  lastLog = state.sessionLog[state.sessionLog.length - 1];
+  assertEquals(lastLog.recommendation.betAmount, 2000000, 'override above max -> 2,000,000');
+  // updateBetOverride 夹取并回填输入框
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    updateBetOverride('5');
+    assertEquals(state.currentBetOverride, 20, 'override input min clamp');
+    assertEquals(String(cache['inputBetAmount'].value), '20', 'input value reflected');
+    updateBetOverride('9999999');
+    assertEquals(state.currentBetOverride, 2000000, 'override input max clamp');
+    updateBetOverride('500');
+    assertEquals(state.currentBetOverride, 500, 'override within range');
+    updateBetOverride('0');
+    assertEquals(state.currentBetOverride, 0, 'override empty -> 0');
+  } finally {
+    global.document.getElementById = origGet;
+  }
+  // 输入框静态限红属性
+  assert(html.indexOf('id="inputBetAmount" min="20" max="2000000"') >= 0, 'input min/max attributes');
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

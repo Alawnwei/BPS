@@ -713,7 +713,7 @@ body {
     </div>
     <div class="controls" id="liveBetControls" style="display:none;">
       <label style="font-size:11px;color:#888;">下注额:</label>
-      <input type="number" id="inputBetAmount" style="width:80px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.12);border-radius:4px;color:#4ecca3;padding:2px 6px;font-size:13px;" placeholder="推荐" onchange="updateBetOverride(this.value)">
+      <input type="number" id="inputBetAmount" min="20" max="2000000" step="10" style="width:80px;background:#0d1b2a;border:1px solid rgba(255,255,255,0.12);border-radius:4px;color:#4ecca3;padding:2px 6px;font-size:13px;" placeholder="推荐" title="平台限红：单注 20 – 2,000,000" onchange="updateBetOverride(this.value)">
       <span style="font-size:10px;color:#888;" id="betAmountHint"></span>
       <button class="btn btn-sm" style="background:#1a6b4a;color:#fff;display:none;" onclick="quickFollow()" id="btnQuickFollow">🔁 照打</button>
     </div>
@@ -1515,6 +1515,16 @@ const MAX_SESSION_LOG = 5000;        // 单条 session 最多 5000 条记录（�
 const MAX_COMPLETED_SESSIONS = 100;  // 历史 session 最多 100 条（保留更多历史）
 const MAX_RECENT_RESULTS = 500;      // 每个策略最近结果最多 500 条（更准确的统计）
 const ROLLING_WINDOW = 30;           // 滚动胜率窗口：只看近 30 手；样本 < 30 手时 getRollingWR 返回 null，不触发降级（15 手标准误约 ±13%，噪声太大）
+// 平台限红：单注最低 20、最高 2,000,000（仅夹取最终注码，不改动百分比/档位/凯利/缆式等计算逻辑）
+const MIN_BET_AMOUNT = 20;
+const MAX_BET_AMOUNT = 2000000;
+function clampBetAmount(v) {
+  v = Math.round(Number(v) || 0);
+  if (v <= 0) return 0;
+  if (v < MIN_BET_AMOUNT) return MIN_BET_AMOUNT;
+  if (v > MAX_BET_AMOUNT) return MAX_BET_AMOUNT;
+  return v;
+}
 
 // 安全地向数组添加元素，超过上限时移除最旧的元素
 function safePush(arr, item, maxSize) {
@@ -4185,7 +4195,7 @@ function execute(arbitration, context) {
     }
   }
 
-  var adjustedBet = Math.round(betSize * context.betSizeMultiplier);
+  var adjustedBet = clampBetAmount(Math.round(betSize * context.betSizeMultiplier)); // 平台限红 20–2,000,000
 
   var chaseInfo = null;
   if (context.isLiveMode) {
@@ -7299,6 +7309,8 @@ function renderBetAdvice() {
       riskBadgeHtml = '<div style="font-size:11px;color:#e94560;margin-top:2px;">🔴 三路连续弱势信号，强烈建议暂停下注</div>';
     }
   }
+  // 平台限红：单注 20 – 2,000,000（0 表示不下注，保持不变）
+  recommendedBet = clampBetAmount(recommendedBet);
 
   // 失败追踪 + 滚动胜率
   const failCount = state.strategyFailures[sug.strategy] || 0;
@@ -7404,6 +7416,7 @@ function renderBetAdvice() {
   html += '<div style="margin-top:6px;padding-top:5px;border-top:1px solid rgba(255,255,255,0.08);font-size:10px;color:#8fa0b8;line-height:1.6;text-align:left;">' +
     '📉 理论期望：' + theoEvLine +
     '<br>本建议 = 路形匹配参考，不是预测；每手结果独立，长期期望为负（任何注码法不改变期望）。' +
+    '<br>平台限红：单注 20 – 2,000,000（建议注码已按此夹取）。' +
     '</div>';
 
   panel.innerHTML = html;
@@ -7829,7 +7842,7 @@ function renderBetControls() {
     // P1-4 修复：传入 timeDecayMultiplier 作为 decayFactor
     const decayFactor = analysis.timeDecayMultiplier || 1.0;
     const tier = confToTier(analysis.betAdvice.confidence, analysis.betAdvice.strategy, decayFactor);
-    const rec = Math.round(state.capital * tier.pct);
+    const rec = clampBetAmount(Math.round(state.capital * tier.pct));
     hint.textContent = '推荐: ' + rec.toLocaleString() + (decayFactor < 1.0 ? ' (已衰减' + Math.round((1-decayFactor)*100) + '%)' : '');
     // 如果用户没自定义，清空输入框（placeholder显示推荐值）
     if (!state.currentBetOverride || state.currentBetOverride <= 0) {
@@ -9863,9 +9876,12 @@ function startLiveMode() {
   renderAll();
 }
 
-// 每手下注额自定义
+// 每手下注额自定义（平台限红：20 – 2,000,000）
 function updateBetOverride(val) {
-  state.currentBetOverride = parseInt(val) || 0;
+  var v = parseInt(val) || 0;
+  state.currentBetOverride = v > 0 ? clampBetAmount(v) : 0;
+  var inp = document.getElementById('inputBetAmount');
+  if (inp && v > 0) inp.value = state.currentBetOverride;
 }
 
 // 照打：一键点击系统推荐的按钮
@@ -9990,13 +10006,13 @@ function addResult(type, _prevAnalysis) {
   if (prevAdvice) {
     const tier = confToTier(prevAdvice.confidence, prevAdvice.strategy);
     tierInfo = tier;
-    recommendedBet = Math.round(state.capital * tier.pct * (prevAnalysis.betSizeMultiplier || 1.0));
+    recommendedBet = clampBetAmount(Math.round(state.capital * tier.pct * (prevAnalysis.betSizeMultiplier || 1.0)));
   }
 
   // 超时注码打折：冷却后继续下注时注码打折
   var isOvertimeBet = state.overtimeStakeDiscountActive && state.settings.overtimeLockEnabled;
   if (isOvertimeBet && recommendedBet > 0) {
-    recommendedBet = Math.round(recommendedBet * state.settings.overtimeStakeDiscount);
+    recommendedBet = clampBetAmount(Math.round(recommendedBet * state.settings.overtimeStakeDiscount));
   }
 
   // 提取当前路况信号（用于复盘条件分析）
@@ -10037,7 +10053,7 @@ function addResult(type, _prevAnalysis) {
       activeStrategyConfidence = csFound.confidence;
       var csTier = confToTier(csFound.confidence, csFound.name);
       tierInfo = csTier;
-      recommendedBet = Math.round(state.capital * csTier.pct * (prevAnalysis.betSizeMultiplier || 1.0));
+      recommendedBet = clampBetAmount(Math.round(state.capital * csTier.pct * (prevAnalysis.betSizeMultiplier || 1.0)));
     } else {
       usingCustomStrategy = false;
     }
@@ -10058,7 +10074,7 @@ function addResult(type, _prevAnalysis) {
   var logRecommendation = null;
   var actualBetAmount = recommendedBet; // 实际下注额，可在输入框自定义
   if (state.currentBetOverride > 0) {
-    actualBetAmount = Math.min(state.currentBetOverride, state.capital);
+    actualBetAmount = clampBetAmount(Math.min(state.currentBetOverride, state.capital));
   }
 
   if (usingCustomStrategy && activeStrategyName) {
@@ -10140,8 +10156,8 @@ function addResult(type, _prevAnalysis) {
 
   state.road.push(type);
 
-  // 使用实际下注额（如果用户自定义了则用自定义值，否则用推荐注码）
-  var usedBet = state.currentBetOverride > 0 ? Math.min(state.currentBetOverride, state.capital) : recommendedBet;
+  // 使用实际下注额（如果用户自定义了则用自定义值，否则用推荐注码；平台限红 20–2,000,000）
+  var usedBet = state.currentBetOverride > 0 ? clampBetAmount(Math.min(state.currentBetOverride, state.capital)) : clampBetAmount(recommendedBet);
   // 清除自定义下注额（每手重置，用户需重新输入）
   state.currentBetOverride = 0;
 
