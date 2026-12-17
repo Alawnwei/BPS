@@ -3181,6 +3181,63 @@ test('38.1 旧存档缺 strategyWinStreaks/strategyFailures 时 initState 补齐
 });
 
 // ============================================================
+// Suite 39: 小三打法字段错配修复（undefined连跳后赌断）
+// ============================================================
+console.log('--- Suite 39: 小三打法字段错配修复 ---');
+
+test('39.1 小三打法信号字段正确（jumpLength/betDirection/maxGuns，无 undefined）', function() {
+  resetAll();
+  state.isLiveMode = true;
+  state.road = ['B', 'P', 'B', 'P']; // 3 连跳，最后为 P
+  var a = analyze();
+  var st = null;
+  for (var i = 0; i < a.suggestions.length; i++) if (a.suggestions[i].strategy === '小三打法') st = a.suggestions[i];
+  assert(st, 'small_triangle suggestion exists');
+  assertEquals(st.title, '🔻 小三打法 · 3连跳后赌断', 'title uses jumpLength');
+  assert(st.desc.indexOf('3连跳后第4个位置切入') >= 0, 'desc jumpLength/position: ' + st.desc);
+  assert(st.desc.indexOf('赌不跳打闲') >= 0, 'desc direction label: ' + st.desc);
+  assertEquals(st.action, 'P', 'bet on last direction to break the jump');
+  assertEquals(st.actionLabel, '🔻小三 👤闲', 'actionLabel direction');
+  assertEquals(st.maxGuns, 3, 'maxGuns from signal');
+  assert(st.title.indexOf('undefined') === -1 && st.desc.indexOf('undefined') === -1, 'no undefined in text');
+  // 6 连跳：maxGuns = min(3, 10-6) = 3；7 连跳以上不触发（stTooClean）
+  state.road = ['B', 'P', 'B', 'P', 'B', 'P', 'B']; // 6 连跳
+  var a6 = analyze();
+  var st6 = null;
+  for (var j = 0; j < a6.suggestions.length; j++) if (a6.suggestions[j].strategy === '小三打法') st6 = a6.suggestions[j];
+  assert(st6 && st6.title.indexOf('6连跳后赌断') >= 0, '6-jump title: ' + (st6 && st6.title));
+  assertEquals(st6.action, 'B', '6-jump action = last B');
+  state.road = ['B', 'P', 'B', 'P', 'B', 'P', 'B', 'P']; // 7 连跳 → 不触发
+  var a7 = analyze();
+  var has7 = a7.suggestions.some(function(s) { return s.strategy === '小三打法'; });
+  assert(!has7, '7+ jumps suppressed (too clean)');
+});
+
+test('39.2 随机牌路扫描：所有策略建议文本/动作无 undefined/NaN', function() {
+  resetAll();
+  state.isLiveMode = true;
+  var seed = 20261217;
+  function rnd() { seed |= 0; seed = seed + 0x6D2B79F5 | 0; var t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }
+  var bad = [];
+  for (var s = 0; s < 40; s++) {
+    state.road = []; state.sessionLog = []; state.chaseState = null;
+    for (var h = 0; h < 60; h++) {
+      var u = rnd(), out = u < 0.4586 ? 'B' : (u < 0.9048 ? 'P' : 'T');
+      if (state.road.length >= 3) {
+        var a = analyze();
+        for (var i = 0; i < a.suggestions.length; i++) {
+          var sg = a.suggestions[i];
+          var txt = [sg.title, sg.desc, sg.actionLabel, sg.strategy, sg.type, sg.confidence].join('|');
+          if (txt.indexOf('undefined') >= 0 || txt.indexOf('NaN') >= 0 || txt.indexOf('null') >= 0) bad.push(sg.strategy + ':' + sg.title);
+        }
+      }
+      state.road.push(out);
+    }
+  }
+  assertEquals(bad.length, 0, 'no undefined/NaN in suggestions: ' + bad.slice(0, 5).join(' ; '));
+});
+
+// ============================================================
 // RESULTS
 // ============================================================
 console.log('\n============================================================');

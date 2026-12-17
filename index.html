@@ -6268,16 +6268,19 @@ function analyze() {
       // ===== 新增: 6种书中策略信号处理 =====
       case 'small_triangle': {
         // 小三打法: 单跳路3+连跳后赌跳断，打同方向（与跳延续相反），最多3枪
-        var stBet = sig.direction;
+        // 信号字段：jumpLength / betDirection / maxGuns（原误写为 jumpCount/direction/position → 显示 undefined）
+        var stBet = sig.betDirection;
         var stDirLabel = stBet === 'B' ? '庄' : '闲';
+        var stGuns = sig.maxGuns || 3;
         suggestions.push({
-          title: '🔻 小三打法 · ' + sig.jumpCount + '连跳后赌断',
-          desc: sig.jumpCount + '连跳后第' + sig.position + '个位置切入，赌不跳打' + stDirLabel + '，负追3枪',
+          title: '🔻 小三打法 · ' + sig.jumpLength + '连跳后赌断',
+          desc: sig.jumpLength + '连跳后第' + (sig.jumpLength + 1) + '个位置切入，赌不跳打' + stDirLabel + '，负追' + stGuns + '枪',
           action: stBet,
           actionLabel: '🔻小三 ' + (stBet === 'B' ? '👑庄' : '👤闲'),
           confidence: calculateConfidence('小三打法', '中'),
           strategy: '小三打法',
-          type: '负追'
+          type: '负追',
+          maxGuns: stGuns
         });
         break;
       }

@@ -443,9 +443,13 @@ test('D18.3 状态回滚: undoResult 恢复之前的状态', function() {
   state.road = ['B','P','B','P'];
   state.capital = 10000;
   renderAll();
-  state.bestAdvice = { strategy: '追趋势', action: 'B', confidence: '中' };
+  // 不写死推荐方向：先看当前分析给出哪个方向，再录入相反结果 → 必为亏损
+  // （修复小三打法字段错配后，BPBP 的首选建议由 王者单跳|B 变为 小三打法|P）
+  var adv = analyze().betAdvice;
+  assert(adv && (adv.action === 'B' || adv.action === 'P'), 'analyze produces a direction');
+  var losingType = adv.action === 'B' ? 'P' : 'B';
   var capBefore = state.capital;
-  addResult('P');
+  addResult(losingType);
   var capAfter = state.capital;
   assert(capAfter < capBefore, 'capital should decrease after loss');
   undoResult();
