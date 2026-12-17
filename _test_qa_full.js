@@ -1304,6 +1304,15 @@ test('18.8 execute 追龙续追信息生成', function() {
 // ============================================================
 console.log('--- Suite 19: calculateKellyBet() ---');
 
+// 构造策略日志：wins 次命中 action，losses 次相反结果（供日志统计/凯利闸门测试用）
+function _mkStratLogs(strategy, action, wins, losses) {
+  var logs = [];
+  var i;
+  for (i = 0; i < wins; i++) logs.push({ isPreload: false, actualResult: action, recommendation: { strategy: strategy, action: action } });
+  for (i = 0; i < losses; i++) logs.push({ isPreload: false, actualResult: action === 'B' ? 'P' : 'B', recommendation: { strategy: strategy, action: action } });
+  return logs;
+}
+
 test('19.1 calculateKellyBet 非凯利模式返回null', function() {
   resetAll();
   state.settings.betSizingMode = 'fixed';
@@ -1318,63 +1327,57 @@ test('19.2 calculateKellyBet 凯利模式无数据返回null', function() {
   assertEquals(result, null);
 });
 
-test('19.3 calculateKellyBet 凯利模式少量数据返回null', function() {
+test('19.3 calculateKellyBet 凯利模式少量数据(<30)被诚实闸门挡回 0', function() {
   resetAll();
   state.settings.betSizingMode = 'kelly';
-  state.sessionStats.strategyStats['追趋势'] = { wins: 3, count: 3 };
+  state.sessionLog = _mkStratLogs('追趋势', 'B', 3, 0);
   var result = calculateKellyBet('追趋势', 'B', 10000);
-  assertDefined(result);
-  assert(result === null || result === 0 || result > 0, 'result should be null, 0, or positive');
+  assertEquals(result, 0, 'n<30 -> gate returns 0');
 });
 
-test('19.4 calculateKellyBet 凯利模式正期望值返回正数', function() {
+test('19.4 calculateKellyBet 样本显著正期望返回正数', function() {
   resetAll();
   state.settings.betSizingMode = 'kelly';
-  state.sessionStats.strategyStats['追趋势'] = { wins: 15, count: 20 }; // 75%胜率
+  state.sessionLog = _mkStratLogs('追趋势', 'B', 24, 6); // 30 手 80%：CI 下界>51.28%、p<0.05
   var result = calculateKellyBet('追趋势', 'B', 10000);
-  assert(result > 0, 'should return positive bet size for positive expectation');
+  assert(result > 0, 'should return positive bet size for statistically significant edge');
 });
 
-test('19.5 calculateKellyBet 凯利模式负期望值返回0', function() {
+test('19.5 calculateKellyBet 样本无显著优势返回0', function() {
   resetAll();
   state.settings.betSizingMode = 'kelly';
-  state.sessionStats.strategyStats['追趋势'] = { wins: 5, count: 20 }; // 25%胜率，负期望
-  var result = calculateKellyBet('追趋势', 'B', 10000);
-  assert(result === null || result === 0, 'should return 0 or null for negative expectation');
+  state.sessionLog = _mkStratLogs('追趋势', 'P', 17, 13); // 56.7%，p 不显著
+  var result = calculateKellyBet('追趋势', 'P', 10000);
+  assertEquals(result, 0, 'not statistically significant -> 0');
 });
 
 test('19.6 calculateKellyBet 闲家赔率正确', function() {
   resetAll();
   state.settings.betSizingMode = 'kelly';
-  state.sessionStats.strategyStats['追趋势'] = { wins: 12, count: 20 };
+  state.sessionLog = _mkStratLogs('追趋势', 'P', 24, 6);
   var resultP = calculateKellyBet('追趋势', 'P', 10000);
   var resultB = calculateKellyBet('追趋势', 'B', 10000);
-  // 闲家和庄家赔率不同（1.0 vs 0.95），结果可能不同
-  assertDefined(resultP);
-  assertDefined(resultB);
+  assert(resultP > 0 && resultB > 0, 'both directions positive with significant edge');
+  assert(resultP > resultB, 'player payout 1.0 > banker payout 0.95');
 });
 
 test('19.7 calculateKellyBet 历史数据合并正确', function() {
   resetAll();
   state.settings.betSizingMode = 'kelly';
-  state.sessionStats.strategyStats['追趋势'] = { wins: 5, count: 10 };
-  state.completedSessions = [{
-    sessionStats: {
-      strategyStats: { '追趋势': { wins: 5, count: 10 } }
-    }
-  }];
+  state.completedSessions = [{ sessionLog: _mkStratLogs('追趋势', 'B', 18, 2) }];
+  state.sessionLog = _mkStratLogs('追趋势', 'B', 10, 2); // 合计 28/32 ≥30 且显著
   var result = calculateKellyBet('追趋势', 'B', 10000);
   assertDefined(result);
+  assert(result > 0, 'merged completed + current logs -> positive');
 });
 
 test('19.8 calculateKellyBet 结果不超过本金', function() {
   resetAll();
   state.settings.betSizingMode = 'kelly';
-  state.sessionStats.strategyStats['追趋势'] = { wins: 18, count: 20 };
-  var result = calculateKellyBet('追趋势', 'B', 10000);
-  if (result && result > 0) {
-    assert(result <= 10000, 'bet should not exceed capital');
-  }
+  state.sessionLog = _mkStratLogs('追趋势', 'P', 27, 3);
+  var result = calculateKellyBet('追趋势', 'P', 10000);
+  assert(result > 0, 'should be positive');
+  assert(result <= 10000, 'bet should not exceed capital');
 });
 
 // ============================================================
@@ -1602,31 +1605,29 @@ console.log('--- Suite 25: 自适应注码 ---');
 test('25.1 凯利模式下连败降低注码', function() {
   resetAll();
   state.settings.betSizingMode = 'kelly';
-  state.sessionStats.strategyStats['追趋势'] = { wins: 15, count: 20 }; // 75%胜率让kelly为正
+  state.sessionLog = _mkStratLogs('追趋势', 'B', 24, 6); // 30 手 80% 通过显著性闸门
   // 设置最近连败
-  state.strategyRecentResults['追趋势'] = [0, 0, 0, 0, 0, 1, 1, 1];
+  state.strategyRecentResults['追趋势'] = [0, 0, 0, 0, 0];
   var bet1 = calculateKellyBet('追趋势', 'B', 10000);
   // 设置最近连胜
-  state.strategyRecentResults['追趋势'] = [1, 1, 1, 1, 1, 0, 0, 0];
+  state.strategyRecentResults['追趋势'] = [1, 1, 1, 1, 1];
   var bet2 = calculateKellyBet('追趋势', 'B', 10000);
   // 确保两个bet都是正数
   assert(bet1 > 0, 'bet1 should be positive');
   assert(bet2 > 0, 'bet2 should be positive');
   // 连败时注码应该更小
-  assert(bet1 <= bet2, 'bet size should be smaller after recent losses');
+  assert(bet1 < bet2, 'bet size should be smaller after recent losses');
 });
 
-test('25.2 凯利模式下低胜率降低注码', function() {
+test('25.2 凯利模式下无日志显著性证据返回 0/null', function() {
   resetAll();
   state.settings.betSizingMode = 'kelly';
   state.sessionStats.strategyStats['追趋势'] = { wins: 10, count: 20 };
   state.sessionStats.roundsPlayed = 10;
   state.sessionStats.roundsWon = 3; // 30%胜率
-  
-  // 设置有足够近期数据
   state.strategyRecentResults['追趋势'] = [1, 0, 1, 0, 1, 0, 1, 0];
   var bet = calculateKellyBet('追趋势', 'B', 10000);
-  assertDefined(bet);
+  assert(bet === null || bet === 0, 'no log evidence -> null/0, got ' + bet);
 });
 
 test('25.3 非凯利模式不受自适应影响', function() {
@@ -3235,6 +3236,141 @@ test('39.2 随机牌路扫描：所有策略建议文本/动作无 undefined/NaN
     }
   }
   assertEquals(bad.length, 0, 'no undefined/NaN in suggestions: ' + bad.slice(0, 5).join(' ; '));
+});
+
+// ============================================================
+// Suite 40: 诚实化口径（P0：去胜率话术 / 理论EV / 盈亏平衡线 / 凯利闸门 / FDR）
+// ============================================================
+console.log('--- Suite 40: 诚实化口径 ---');
+
+test('40.1 建议文案去「胜率」+ 理论期望与免责声明', function() {
+  resetAll();
+  state.isLiveMode = true;
+  state.road = ['B', 'P', 'B', 'P']; // 首选建议：小三打法 → 打闲
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    var a = analyze();
+    _cachedAnalysis = a;
+    renderBetAdvice();
+    renderSuggestions();
+    var label = cache['betAdviceLabel'].textContent;
+    assert(label.indexOf('信号强度') >= 0 && label.indexOf('胜率') === -1, 'advice label uses 信号强度: ' + label);
+    var panel = cache['betAdvicePanel'].innerHTML;
+    assert(panel.indexOf('理论期望') >= 0, 'theoretical EV line present');
+    assert(panel.indexOf('押闲 EV −1.24%') >= 0 && panel.indexOf('50.00%') >= 0, 'player EV & breakeven: ' + panel.slice(-260));
+    assert(panel.indexOf('不是预测') >= 0 && panel.indexOf('长期期望为负') >= 0, 'honest disclaimer');
+    assert(panel.indexOf('极高胜率') === -1 && panel.indexOf('高胜率') === -1 && panel.indexOf('中等胜率') === -1 && panel.indexOf('中高胜率') === -1, 'no 胜率 wording in panel');
+    assert(cache['suggestionCount'].textContent.indexOf('条') >= 0, 'suggestion count rendered');
+    // 押庄方向：理论 EV −1.06%、盈亏平衡 51.28%
+    state.road = ['B', 'B', 'B', 'B', 'B', 'B'];
+    var a2 = analyze();
+    _cachedAnalysis = a2;
+    renderBetAdvice();
+    var panel2 = cache['betAdvicePanel'].innerHTML;
+    assert(panel2.indexOf('押庄 EV −1.06%') >= 0 && panel2.indexOf('51.28%') >= 0 && panel2.indexOf('5% 佣金') >= 0, 'banker EV & breakeven: ' + panel2.slice(-260));
+    // 源码：策略卡片不再用「胜率」标签
+    assert(html.indexOf("sug.confidence + '胜率</span>") === -1, 'suggestions card no longer appends 胜率');
+    assert(html.indexOf('信号强度 ') >= 0, 'signal-strength label in source');
+  } finally {
+    global.document.getElementById = origGet;
+    _cachedAnalysis = null;
+  }
+});
+
+test('40.2 策略统计按盈亏平衡线与 EV 口径（无统计可证优势）', function() {
+  resetAll();
+  state.sessionLog = _mkStratLogs('测试S', 'B', 20, 20).concat(_mkStratLogs('测试S', 'P', 20, 20));
+  var st = getStrategyLogStats('测试S');
+  assertEquals(st.n, 80);
+  assertEquals(st.wins, 40);
+  assert(Math.abs(st.breakeven - (0.5128205128205128 * 0.5 + 0.5 * 0.5)) < 1e-4, 'weighted breakeven: ' + st.breakeven);
+  assert(Math.abs(st.evPerBet - (-0.0125)) < 1e-9, 'evPerBet = (19+20-40)/80: ' + st.evPerBet);
+  assert(st.ciLo < st.hit && st.hit < st.ciHi, 'CI surrounds hit');
+  var line = renderStrategyStatsLine('测试S');
+  assert(line.indexOf('盈亏平衡 50.6%') >= 0, 'breakeven shown: ' + line);
+  assert(line.indexOf('EV -1.25%/注') >= 0, 'EV shown: ' + line);
+  assert(line.indexOf('无统计可证优势') >= 0, 'verdict: ' + line);
+  assert(line.indexOf('95%CI') >= 0 && line.indexOf('p=') >= 0, 'CI & p shown');
+});
+
+test('40.3 策略样本 <30 降级提示 + 空样本', function() {
+  resetAll();
+  state.sessionLog = _mkStratLogs('测试小样本', 'B', 8, 2);
+  var line = renderStrategyStatsLine('测试小样本');
+  assert(line.indexOf('样本不足(N<30)') >= 0, 'insufficient hint: ' + line);
+  assert(line.indexOf('勿据此加注') >= 0, 'do-not-size hint: ' + line);
+  assert(line.indexOf('无统计可证优势') === -1, 'no edge verdict when sample insufficient');
+  var line0 = renderStrategyStatsLine('不存在的策略');
+  assert(line0.indexOf('历史样本: 暂无') >= 0, 'empty hint');
+});
+
+test('40.4 凯利闸门（N≥30 + p<0.05 + CI 下界 > 盈亏平衡）', function() {
+  resetAll();
+  state.settings.betSizingMode = 'kelly';
+  assertEquals(calculateKellyBet('追趋势', 'B', 10000), null, 'no logs -> null');
+  state.sessionLog = _mkStratLogs('追趋势', 'B', 10, 2); // n=12 < 30
+  assertEquals(calculateKellyBet('追趋势', 'B', 10000), 0, 'n<30 -> 0');
+  state.sessionLog = _mkStratLogs('追趋势', 'P', 18, 12); // n=30 60%，CI 下界未超 50%
+  assertEquals(calculateKellyBet('追趋势', 'P', 10000), 0, 'not significant -> 0');
+  state.sessionLog = _mkStratLogs('追趋势', 'B', 24, 6); // 80%，显著
+  assert(calculateKellyBet('追趋势', 'B', 10000) > 0, 'significant -> positive');
+});
+
+test('40.5 bhFdrQ 校正数学 + 复盘奖牌/王牌多重比较提示', function() {
+  var q = bhFdrQ([0.001, 0.02, 0.04, 0.5]);
+  assert(Math.abs(q[0] - 0.004) < 1e-9, 'q0=' + q[0]);
+  assert(Math.abs(q[1] - 0.04) < 1e-9, 'q1=' + q[1]);
+  assert(Math.abs(q[2] - 0.0533333) < 1e-4, 'q2=' + q[2]);
+  assert(Math.abs(q[3] - 0.5) < 1e-9, 'q3=' + q[3]);
+  resetAll();
+  state.completedSessions = [{
+    startTime: 1, endTime: 2, road: ['B', 'P'], profitLoss: 0, isLiveMode: true, preloadCount: 0,
+    sessionLog: _mkStratLogs('测试A', 'B', 15, 15).concat(_mkStratLogs('测试B', 'P', 15, 15)),
+    sessionStats: { roundsPlayed: 30, roundsWon: 15, roundsLost: 15, roundsTied: 0, strategyStats: {}, profitLoss: 0 },
+    chaseStats: {}, initCapital: 10000, finalCapital: 10000
+  }];
+  state.sessionLog = []; state.road = [];
+  var origGet = global.document.getElementById;
+  var cache = {};
+  global.document.getElementById = function(id) { if (!cache[id]) cache[id] = mkEl(); return cache[id]; };
+  try {
+    openReview();
+    var body = cache['modalBody'].innerHTML;
+    assert(body.indexOf('BH-FDR') >= 0, 'FDR note present');
+    assert(body.indexOf('暂无策略通过多重比较校正') >= 0, 'no-ace fallback for random-level logs');
+    assert(body.indexOf('当前王牌策略是') === -1, 'no ace banner for random logs');
+    var winTabIdx = body.indexOf('id="reviewTabProfit"');
+    var winTab = winTabIdx > 0 ? body.slice(0, winTabIdx) : body;
+    assert(winTab.indexOf('🥇<span style="color:#e0e0e0;font-size:11px;">测试A</span>') === -1, 'no medal for insignificant strategy in win-rate tab');
+    // 换成显著优势策略 → 出现奖牌 + 王牌横幅（带 FDR q）
+    state.completedSessions[0].sessionLog = _mkStratLogs('测试A', 'B', 26, 4);
+    cache['modalBody'].innerHTML = '';
+    openReview();
+    var body2 = cache['modalBody'].innerHTML;
+    assert(body2.indexOf('当前王牌策略是') >= 0, 'ace banner appears');
+    assert(body2.indexOf('FDR q=') >= 0, 'q value in ace banner');
+    assert(body2.indexOf('🥇<span style="color:#e0e0e0;font-size:11px;">测试A</span>') >= 0, 'medal awarded to significant strategy');
+  } finally {
+    global.document.getElementById = origGet;
+    state.completedSessions = [];
+    _cachedAnalysis = null;
+  }
+});
+
+test('40.6 追趋势标题与速查去夸大', function() {
+  assert(html.indexOf('追趋势（样本内53.7%）') === -1, 'overstated title removed');
+  assert(html.indexOf('样本内回测53.7%') === -1, 'cheat sheet claim removed');
+  assert(html.indexOf('最高概率，无路可打时首选') === -1, 'single-jump claim removed');
+  resetAll();
+  state.isLiveMode = true;
+  state.road = ['B', 'B', 'B', 'B', 'B', 'B'];
+  var a = analyze();
+  var zs = null;
+  for (var i = 0; i < a.suggestions.length; i++) if (a.suggestions[i].strategy === '追趋势') zs = a.suggestions[i];
+  assert(zs, '追趋势 suggestion exists on 6-dragon');
+  assertEquals(zs.title, '📈 追趋势', 'title without overstated percent');
 });
 
 // ============================================================

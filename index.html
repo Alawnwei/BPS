@@ -835,7 +835,7 @@ body {
       <div class="ref-grid" id="refGrid" style="display:none;">
         <div class="ref-item" onclick="showDetail('trend_follow')">
           <div class="ref-name">📈 追趋势</div>
-          <div class="ref-desc">样本内回测53.7%，上局出啥下啥</div>
+          <div class="ref-desc">上局出啥下啥（历史样本内表现，随机基准无显著优势）</div>
           <span class="ref-tag t-pos">平推</span>
         </div>
         <div class="ref-item" onclick="showDetail('jump_dragon')">
@@ -850,7 +850,7 @@ body {
         </div>
         <div class="ref-item" onclick="showDetail('single_jump')">
           <div class="ref-name">⚡ 王者单跳</div>
-          <div class="ref-desc">最高概率，无路可打时首选</div>
+          <div class="ref-desc">庄闲交替信号参考（非预测，无统计可证优势）</div>
           <span class="ref-tag t-pos">平推</span>
         </div>
         <div class="ref-item" onclick="showDetail('counter_pattern')">
@@ -5590,7 +5590,7 @@ function analyze() {
         var tfBaseConf = sig.confirmRate >= 0.55 ? '高' : (sig.confirmRate >= 0.50 ? '中' : '低');
         var tfConf = calculateConfidence('追趋势', tfBaseConf);
         suggestions.push({
-          title: '📈 追趋势（样本内53.7%）',
+          title: '📈 追趋势',
           desc: '趋势确认率' + tfConfirmPct + '%，上局出' + (tfDir === 'B' ? '庄' : '闲') + ' → 追' + (tfDir === 'B' ? '庄' : '闲'),
           action: tfDir,
           actionLabel: '下注' + (tfDir === 'B' ? '👑庄' : '👤闲'),
@@ -6929,7 +6929,7 @@ function renderSuggestions() {
 
     card.innerHTML =
       '<div class="label">' + sug.strategy + ' · ' + sug.type + advisoryBadge + activeBadge + failureBadge + sampleBadge + streakBadge + rollingBadge +
-      ' <span class="confidence ' + confClass + '">' + sug.confidence + '胜率</span></div>' +
+      ' <span class="confidence ' + confClass + '">信号强度 ' + sug.confidence + '</span></div>' +
       '<div class="title ' + (sug.type === '胜进' ? 'attack' : (sug.type === '负追' ? 'defense' : 'flat')) + '">' + sug.title + '</div>' +
       '<div class="desc">' + sug.desc + '</div>' +
       renderStrategyStatsLine(sug.strategy) +
@@ -6965,9 +6965,11 @@ function getRollingWR(strategyName) {
 // 命中 = recommendation.action === actualResult（不含和局，非 B/P 的观望建议不计）
 function aggregateStrategyStatsFromLogs(logs) {
   var map = {};
-  function bump(key, isWin) {
-    if (!map[key]) map[key] = { wins: 0, losses: 0, count: 0 };
+  function bump(key, isWin, action) {
+    if (!map[key]) map[key] = { wins: 0, losses: 0, count: 0, bBets: 0, pBets: 0, bWins: 0, pWins: 0 };
     map[key].count++;
+    if (action === 'B') { map[key].bBets++; if (isWin) map[key].bWins++; }
+    else if (action === 'P') { map[key].pBets++; if (isWin) map[key].pWins++; }
     if (isWin) map[key].wins++;
     else map[key].losses++;
   }
@@ -6980,19 +6982,38 @@ function aggregateStrategyStatsFromLogs(logs) {
         var r = log.recommendations[j];
         if (!r || !r.strategy) continue;
         if (r.action !== 'B' && r.action !== 'P') continue;
-        bump(r.strategy, r.action === log.actualResult);
+        bump(r.strategy, r.action === log.actualResult, r.action);
       }
       continue;
     }
     var rec = log.recommendation;
     if (!rec || !rec.strategy || log.actualResult === 'T') continue;
     if (rec.action !== 'B' && rec.action !== 'P') continue;
-    bump(rec.strategy, rec.action === log.actualResult);
+    bump(rec.strategy, rec.action === log.actualResult, rec.action);
   }
   return map;
 }
 
+// BH-FDR 多重比较校正：输入 p 数组，返回同序 q 值数组
+function bhFdrQ(pValues) {
+  var m = pValues.length;
+  var order = [];
+  for (var i = 0; i < m; i++) order.push({ i: i, p: pValues[i] });
+  order.sort(function(a, b) { return a.p - b.p; });
+  var out = new Array(m);
+  var running = 1;
+  for (var k = m - 1; k >= 0; k--) {
+    var q = Math.min(1, order[k].p * m / (k + 1));
+    if (q < running) running = q;
+    out[order[k].i] = running;
+  }
+  return out;
+}
+
 // 某策略的全部历史日志统计（completedSessions + 当前会话）
+// breakeven = 该策略押向占比加权的盈亏平衡命中率（押庄 51.28% 含 5% 佣 / 押闲 50%）
+// evPerBet  = 平注 1 单位含抽水的每注平均盈亏（与 shoe_benchmark 的「单位均盈」同口径）
+// p = 精确二项检验（H0: 命中率 = breakeven）
 function getStrategyLogStats(strategyName) {
   var logs = [];
   for (var i = 0; i < state.completedSessions.length; i++) {
@@ -7001,34 +7022,46 @@ function getStrategyLogStats(strategyName) {
   }
   if (state.sessionLog && state.sessionLog.length) logs = logs.concat(state.sessionLog);
   var map = aggregateStrategyStatsFromLogs(logs);
-  var d = map[strategyName] || { wins: 0, losses: 0, count: 0 };
+  var d = map[strategyName] || { wins: 0, losses: 0, count: 0, bBets: 0, pBets: 0, bWins: 0, pWins: 0 };
+  var bBets = d.bBets || 0, pBets = d.pBets || 0;
+  var bWins = d.bWins || 0, pWins = d.pWins || 0;
+  var breakeven = d.count > 0 ? ((bBets * (1 / 1.95) + pBets * 0.5) / d.count) : 0.5;
+  var evPerBet = d.count > 0
+    ? (bWins * 0.95 + pWins * 1.0 - ((bBets - bWins) + (pBets - pWins))) / d.count
+    : 0;
   var ci = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer)
     ? StatsAnalyzer.calculateConfidenceInterval(d.wins, d.count, 0.95)
     : { lower: 0, upper: 1 };
   var p = (d.count > 0 && typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer && StatsAnalyzer.exactBinomialTest)
-    ? StatsAnalyzer.exactBinomialTest(d.wins, d.count, 0.5)
+    ? StatsAnalyzer.exactBinomialTest(d.wins, d.count, breakeven)
     : 1;
   return {
     n: d.count, wins: d.wins, losses: d.losses,
     hit: d.count > 0 ? d.wins / d.count : 0,
-    ciLo: ci.lower, ciHi: ci.upper, p: p
+    ciLo: ci.lower, ciHi: ci.upper, p: p,
+    breakeven: breakeven, evPerBet: evPerBet
   };
 }
 
-// 策略历史表现一行（推荐卡片 / 下注建议）
+// 策略历史表现一行（推荐卡片 / 下注建议）——诚实口径：
+// 以该策略押向加权的盈亏平衡线为基准（不是 50%），并给出每注 EV；样本 <30 降级提示
 function renderStrategyStatsLine(strategyName) {
   var st = getStrategyLogStats(strategyName);
   if (!st || st.n === 0) {
     return '<div style="font-size:10px;color:#666;margin-top:4px;">📈 历史样本: 暂无</div>';
   }
+  var degrade = st.n < ROLLING_WINDOW;
+  var hasEdge = !degrade && st.p < 0.05 && st.ciLo > st.breakeven;
   var verdict;
-  if (st.n < ROLLING_WINDOW) verdict = '⚠️样本不足(N<' + ROLLING_WINDOW + ')，仅供参考';
-  else if (st.p < 0.05) verdict = st.hit > 0.5 ? '显著优于随机' : '⚠️显著劣于随机';
-  else verdict = '与随机无显著差异';
-  var hitColor = st.hit >= 0.5 ? '#4ecca3' : '#e94560';
-  return '<div style="font-size:10px;color:#aaa;margin-top:4px;line-height:1.5;">📈 历史 ' + st.n + ' 次: 命中 <b style="color:' + hitColor + ';">' +
+  if (degrade) verdict = '⚠️ 样本不足(N<' + ROLLING_WINDOW + ')，勿据此加注';
+  else if (hasEdge) verdict = '样本内显著高于盈亏平衡（未经独立复核，勿据此加注）';
+  else verdict = '❌ 无统计可证优势（CI 下界未超过盈亏平衡）';
+  var hitColor = st.hit >= st.breakeven ? '#4ecca3' : '#e94560';
+  var evTxt = (st.evPerBet >= 0 ? '+' : '') + (st.evPerBet * 100).toFixed(2) + '%';
+  return '<div style="font-size:10px;color:' + (degrade ? '#777' : '#aaa') + ';margin-top:4px;line-height:1.5;' + (degrade ? 'opacity:0.8;' : '') + '">📈 历史 ' + st.n + ' 次: 命中 <b style="color:' + hitColor + ';">' +
     (st.hit * 100).toFixed(1) + '%</b> (' + st.wins + '/' + st.n + ') · 95%CI [' +
-    (st.ciLo * 100).toFixed(0) + '%, ' + (st.ciHi * 100).toFixed(0) + '%] · p=' + st.p.toFixed(3) + ' · ' + verdict + '</div>';
+    (st.ciLo * 100).toFixed(0) + '%, ' + (st.ciHi * 100).toFixed(0) + '%] · 盈亏平衡 ' + (st.breakeven * 100).toFixed(1) +
+    '% · EV ' + evTxt + '/注 · p=' + st.p.toFixed(3) + ' · ' + verdict + '</div>';
 }
 
 // 凯利公式计算最优注码比例
@@ -7037,20 +7070,16 @@ function renderStrategyStatsLine(strategyName) {
 function calculateKellyBet(strategyName, direction, capital) {
   if (state.settings.betSizingMode !== 'kelly') return null;
 
-  // 聚合当前会话 + 已完成历史会话的全部数据
-  var ss = state.sessionStats.strategyStats[strategyName];
-  var totalW = ss ? (ss.wins || 0) : 0;
-  var totalC = ss ? (ss.count || 0) : 0;
-  for (var ksi = 0; ksi < state.completedSessions.length; ksi++) {
-    var cs = state.completedSessions[ksi];
-    var sstat = cs.sessionStats ? cs.sessionStats.strategyStats : null;
-    if (sstat && sstat[strategyName]) {
-      totalW += sstat[strategyName].wins || 0;
-      totalC += sstat[strategyName].count || 0;
-    }
-  }
+  // 诚实闸门：Kelly 公式假设「胜率优势已知且真实」，而历史路形匹配在百家乐无法证明优势。
+  // 仅当逐手日志统计同时满足：① N≥30 ② 精确二项 p<0.05（H0: 盈亏平衡线）③ 95%CI 下界 > 盈亏平衡线，
+  // 才允许给出正注码；否则强制为 0（避免小样本/数据挖掘让 Kelly 给出正注码）。
+  var st = getStrategyLogStats(strategyName);
+  if (!st || st.n === 0) return null; // 完全无数据
+  if (st.n < ROLLING_WINDOW) return 0;
+  if (!(st.p < 0.05 && st.ciLo > st.breakeven)) return 0;
 
-  if (totalC === 0) return null; // 完全无数据
+  var totalW = st.wins;
+  var totalC = st.n;
 
   // 贝叶斯收缩：向先验胜率50%（百家乐基线）收缩，避免小样本极端值
   var priorWR = 0.5;
@@ -7232,7 +7261,7 @@ function renderBetAdvice() {
   }
 
   const sug = analysis.betAdvice;
-  const confLabel = sug.confidence === '极高' ? '🔥 极高胜率' : (sug.confidence === '高' ? '✅ 高胜率' : (sug.confidence === '中-高' ? '📈 中高胜率' : (sug.confidence === '中' ? '📊 中等胜率' : '💭 参考')));
+  const confLabel = sug.confidence === '极高' ? '🔥 信号强度：极高' : (sug.confidence === '高' ? '✅ 信号强度：高' : (sug.confidence === '中-高' ? '📈 信号强度：中高' : (sug.confidence === '中' ? '📊 信号强度：中' : '💭 信号强度：低（参考）')));
   label.textContent = sug.strategy + ' · ' + confLabel;
 
   const actionText = sug.actionLabel;
@@ -7366,6 +7395,16 @@ function renderBetAdvice() {
       '<span style="color:#666;margin-left:4px;">' + eq.details.slice(0, 3).join('，') + '</span>' +
       '</div>';
   }
+
+  // 8) 诚实口径：理论期望 + 免责声明（每手独立，长期期望为负）
+  var theoEvLine;
+  if (sug.action === 'B') theoEvLine = '押庄 EV −1.06%（含 5% 佣金，盈亏平衡需命中 51.28%）';
+  else if (sug.action === 'P') theoEvLine = '押闲 EV −1.24%（盈亏平衡需命中 50.00%）';
+  else theoEvLine = '不下注 EV 0%，观望无风险';
+  html += '<div style="margin-top:6px;padding-top:5px;border-top:1px solid rgba(255,255,255,0.08);font-size:10px;color:#8fa0b8;line-height:1.6;text-align:left;">' +
+    '📉 理论期望：' + theoEvLine +
+    '<br>本建议 = 路形匹配参考，不是预测；每手结果独立，长期期望为负（任何注码法不改变期望）。' +
+    '</div>';
 
   panel.innerHTML = html;
 }
@@ -12515,13 +12554,24 @@ function openReview() {
         const ci = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer)
           ? StatsAnalyzer.calculateConfidenceInterval(s.wins, s.count, 0.95)
           : { lower: 0, upper: 1 };
+        // 押向加权盈亏平衡线（庄 51.28% 含佣 / 闲 50%）与每注期望
+        const sBB = s.bBets || 0, sPB = s.pBets || 0, sBW = s.bWins || 0, sPW = s.pWins || 0;
+        const be = s.count > 0 ? ((sBB * (1 / 1.95) + sPB * 0.5) / s.count) : 0.5;
+        const ev = s.count > 0 ? (sBW * 0.95 + sPW * 1.0 - ((sBB - sBW) + (sPB - sPW))) / s.count : 0;
         const pv = (typeof StatsAnalyzer !== 'undefined' && StatsAnalyzer && StatsAnalyzer.exactBinomialTest)
-          ? StatsAnalyzer.exactBinomialTest(s.wins, s.count, 0.5)
+          ? StatsAnalyzer.exactBinomialTest(s.wins, s.count, be)
           : 1;
         return { name: k, wins: s.wins, losses: s.losses, count: s.count, winRate: wr2, profit: profit,
-                 ciLo: ci.lower * 100, ciHi: ci.upper * 100, p: pv };
+                 ciLo: ci.lower * 100, ciHi: ci.upper * 100, p: pv, breakeven: be, evPerBet: ev };
       })
       .sort(function(a, b) { return b.winRate - a.winRate; });
+
+    // BH-FDR 多重比较校正（样本量达标的策略）：37 策略下未校正 α=0.05 平均约有 1.9 个「偶然显著」
+    (function() {
+      var elig = ranked.filter(function(r) { return r.count >= ROLLING_WINDOW; });
+      var qs = bhFdrQ(elig.map(function(r) { return r.p; }));
+      for (var qi = 0; qi < elig.length; qi++) elig[qi].q = qs[qi];
+    })();
 
     if (ranked.length > 0) {
       html += '<div style="margin-top:8px;">';
@@ -12549,8 +12599,9 @@ function openReview() {
       for (let ri = 0; ri < ranked.length; ri++) {
         const r = ranked[ri];
         const eligible = r.count >= ROLLING_WINDOW; // 样本 <30 手不参与奖牌排名
-        const medal = eligible ? (medalIdx === 0 ? '🥇' : (medalIdx === 1 ? '🥈' : (medalIdx === 2 ? '🥉' : ''))) : '';
-        if (eligible) medalIdx++;
+        const significant = eligible && r.q !== undefined && r.q !== null && r.q < 0.05; // 需通过 BH-FDR 校正
+        const medal = significant ? (medalIdx === 0 ? '🥇' : (medalIdx === 1 ? '🥈' : (medalIdx === 2 ? '🥉' : ''))) : '';
+        if (significant) medalIdx++;
         const wrStr = r.winRate.toFixed(1) + '%';
         const wrColor = r.winRate >= 65 ? '#4ecca3' : (r.winRate >= 50 ? '#ffd93d' : '#e94560');
         const barPct = Math.min(r.winRate, 100);
@@ -12566,7 +12617,7 @@ function openReview() {
         html += '<div style="text-align:right;position:relative;z-index:1;color:#aaa;font-size:10px;">' + ciStr + smallTag + '</div>';
         html += '</div>';
       }
-      html += '<div style="margin-top:4px;font-size:10px;color:#666;">命中率 = 推荐方向与开奖结果一致的比例（非和局）；95%CI 为 Wilson 区间，p 为精确二项检验（H0: 50%）；⚠️ 表示样本 &lt;' + ROLLING_WINDOW + ' 手，不参与奖牌排名，结论仅供参考</div>';
+      html += '<div style="margin-top:4px;font-size:10px;color:#666;">命中率 = 推荐方向与开奖结果一致的比例（非和局）；95%CI 为 Wilson 区间，p 为精确二项检验（H0: 押向加权盈亏平衡线：押庄 51.28% 含 5% 佣 / 押闲 50%）；⚠️ 表示样本 &lt;' + ROLLING_WINDOW + ' 手，不参与奖牌排名，结论仅供参考<br>奖牌仅授予经 BH-FDR 多重比较校正（37 策略，q&lt;0.05）的策略：未校正时 α=0.05 平均约有 1.9 个偶然显著；无奖牌 ≠ 策略无效，有奖牌也不代表未来有效。</div>';
 
       const insufficient = strKeys.filter(function(k) { return allStrategyStats[k].count < 2; });
       if (insufficient.length > 0) {
@@ -12929,21 +12980,27 @@ function openReview() {
       html += '</div>'; // end Tab 7
 
       // ===== 分析建议 =====
-      // 只从样本量 >= ROLLING_WINDOW 的策略里挑「王牌」，并要求统计显著（精确二项 p<0.05），避免小样本高胜率误导
+      // 「王牌」须同时满足：样本 ≥ ROLLING_WINDOW、BH-FDR 多重比较校正 q<0.05、命中率 ≥60%，
+      // 避免小样本高胜率 / 37 策略里挑最大值的多重比较误导
       const qualified = ranked.filter(function(r) { return r.count >= ROLLING_WINDOW; });
-      const best = qualified.length > 0 ? qualified[0] : null;
-      if (best && best.p < 0.05 && best.winRate >= 60) {
+      const best = qualified.filter(function(r) { return r.q !== undefined && r.q !== null && r.q < 0.05 && r.winRate >= 60; })[0] || null;
+      if (best) {
         html += '<div style="margin-top:6px;padding:5px 8px;background:rgba(78,204,163,0.1);border-radius:6px;font-size:11px;color:#4ecca3;">';
-        html += '💡 <b>综合建议</b>：当前王牌策略是「' + best.name + '」（命中率' + best.winRate.toFixed(1) + '%，N=' + best.count + '，p=' + best.p.toFixed(3) + '，统计显著）。';
-        if (qualified.length >= 2 && qualified[0].winRate - qualified[1].winRate < 5) {
-          html += '「' + qualified[1].name + '」表现接近，可作为备选。';
+        html += '💡 <b>综合建议</b>：当前王牌策略是「' + best.name + '」（样本内命中率' + best.winRate.toFixed(1) + '%，N=' + best.count + '，p=' + best.p.toFixed(3) + '，FDR q=' + best.q.toFixed(3) + '，多重校正后显著；仍属历史样本内表现，不代表未来有效）。';
+        if (qualified.length >= 2) {
+          var runner = qualified.filter(function(r) { return r !== best; })[0];
+          if (runner && best.winRate - runner.winRate < 5) {
+            html += '「' + runner.name + '」表现接近（同样未经独立复核）。';
+          }
         }
         // 盈利排名建议
         const bestProfit = profitRanked[0];
         if (bestProfit && bestProfit.name !== best.name && bestProfit.profit > 0) {
-          html += ' 盈利最佳是「' + bestProfit.name + '」（+' + bestProfit.profit.toLocaleString() + '），虽然胜率不是最高但收益可观。';
+          html += ' 盈利最佳是「' + bestProfit.name + '」（+' + bestProfit.profit.toLocaleString() + '），但盈利同样可能来自样本波动。';
         }
         html += '</div>';
+      } else {
+        html += '<div style="margin-top:6px;padding:5px 8px;background:rgba(255,255,255,0.04);border-radius:6px;font-size:11px;color:#888;">💡 暂无策略通过多重比较校正（37 策略 BH-FDR q&lt;0.05）→ 当前各策略表现差异在随机波动范围内，没有可证明的「王牌」。</div>';
       }
 
       html += '</div>'; // end strategy stats section
