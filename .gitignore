@@ -1,10 +1,27 @@
+# 编辑器 / 系统
 .claude/
-baccarat-data.json
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# 应用导出与备份（含个人实战数据，仅保留本地）
+baccarat-data*.json
+baccarat_obs_*.json
+obs-backup*.json
+backup-full-*.json
+baccarat-hands-*.csv
+baccarat-strategies-*.csv
+baccarat-wallet-*.csv
+baccarat-report-*.txt
 data/
 
 # 离线风险模拟报告（含个人盈亏数据，仅保留本地）
 risk_report.md
 
-# Python 缓存
+# 临时文件 / Python 缓存
+*.log
+*.tmp
+*.bak
 __pycache__/
 *.pyc
